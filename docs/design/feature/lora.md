@@ -107,6 +107,12 @@ sidecars are skipped. See the
 [LoRA guide](../../user_guide/diffusion/lora.md#fixed-startup-fusion-before-quantization-minimax-h3)
 for supported inputs and deployment constraints.
 
+After fusion and final placement, resident models precompute complete AdaLN
+timestep plans within the exact projection cache budget. All TP ranks budget
+using gathered output sizes. Adapter identity, weights, inputs, and numerical
+settings retain their ordinary invalidation rules. With weight offload,
+requests fill the cache after placement.
+
 ### Runtime adapter composition
 
 Runtime PEFT adapters may be composed into one rank-sum adapter. Before

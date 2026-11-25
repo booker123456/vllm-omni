@@ -57,6 +57,13 @@ and Host Weight Runtime are unsupported. Request-mode DLO uses the ordinary
 loader. Module and layer offload can select the text encoder alone. Startup
 fusion skips original-weight AdaLN sidecars.
 
+#### Startup AdaLN cache
+
+With resident weights, startup warms complete adapter-specific timestep plans
+within a 256 MiB projection cache. Requests reuse matching projections. With
+weight offload, including `minimax_h3_adaln_offload`, requests fill the cache as
+needed. `minimax_h3_adaln_cache=false` disables precomputation and runtime reuse.
+
 ## LoRA Adapter Format
 
 ### PEFT (Parameter-Efficient Fine-Tuning) format (default)

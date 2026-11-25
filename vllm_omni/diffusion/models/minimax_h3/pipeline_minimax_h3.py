@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby, zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
@@ -1832,6 +1832,89 @@ class MiniMaxH3Pipeline(
             or self._fasth3 is not None
             or self._vdn is not None
             or self._regenerate is not None
+        )
+
+    @torch.no_grad()
+    def warmup_startup_adaln_cache(self) -> None:
+        """Populate exact AdaLN results using the final, startup-fused modules."""
+        if self._fixed_startup_lora is None:
+            return
+        if self._startup_lora_fusion is not None:
+            raise RuntimeError("AdaLN warmup requires completed startup LoRA fusion")
+        cache = self.transformer.adaln_cache
+        if not cache.max_bytes:
+            return
+        if cache.offload_weights or resolve_offload_strategy(self.od_config) is not OffloadStrategy.NONE:
+            # With offload, weights reach their compute device through the
+            # normal request lifecycle, even if only the text encoder streams.
+            logger.info("MiniMax-H3 startup AdaLN cache will fill during requests with weight offload")
+            return
+        from .adaln_cache import MODES, schedule_contract, timestep_plans
+
+        sampling = OmniDiffusionSamplingParams()
+        spec = self._active_turbo_spec(sampling)
+        native_spec = self._active_native_spec(sampling)
+        tasks = {"ref2va"} if self.partition == "ref2va" else {"t2va", "fl2va"}
+        video_shift, audio_shift = self.default_video_shift, self.default_audio_shift
+        if native_spec is not None:
+            tasks.intersection_update({native_spec.task})
+            if native_spec.video_shift is not None and native_spec.audio_shift is not None:
+                video_shift, audio_shift = native_spec.video_shift, native_spec.audio_shift
+        if spec is not None:
+            tasks.intersection_update(spec.supported_tasks)
+            sampling.num_inference_steps = spec.denoise_steps
+            video_shift, audio_shift = spec.video_shift, spec.audio_shift
+        self._prepare_adaln_adapter(sampling)
+        projections = [block.adaln_proj for block in self.transformer.blocks]
+        projections.append(self.transformer.final_layer.adaln_proj)
+        device = next(self.transformer.time_embedder.parameters()).device
+        hits, misses = cache.hits, cache.misses
+        schedules = []
+        for mode in MODES:
+            task = "ref2va" if mode.startswith("ref2va") else mode
+            if task not in tasks:
+                continue
+            positions, steps = self._resolve_sigma_positions(task, sampling)
+            if positions is None and steps == 1:
+                # The serving scheduler's one-step uniform schedule uses both endpoints.
+                positions = (1.0, 0.0)
+            contract = schedule_contract(
+                mode=mode,
+                num_steps=steps,
+                base_schedule=positions,
+                flow_shift=video_shift,
+                audio_flow_shift=audio_shift,
+            )
+            schedules.append(timestep_plans(contract))
+
+        # Budget whole plans from the gathered BF16 output sizes. Using planned
+        # bytes keeps every TP rank on the same collective path, even if one
+        # rank cannot store a result. Round-robin avoids starving later modes.
+        bytes_per_row = torch.bfloat16.itemsize * sum(projection.linear.output_size for projection in projections)
+        bytes_left = cache.max_bytes
+        warmed_plans: set[tuple[float, ...]] = set()
+        plans = (plan for plan in chain.from_iterable(zip_longest(*schedules)) if plan is not None)
+        # The cache must own ordinary tensors even if startup is in inference mode.
+        with torch.inference_mode(False), torch.no_grad():
+            for plan in plans:
+                if bytes_left < bytes_per_row:
+                    break
+                plan_bytes = plan.numel() * bytes_per_row
+                if plan_bytes > bytes_left:
+                    continue
+                key = tuple(plan.tolist())
+                if key in warmed_plans:
+                    continue
+                warmed_plans.add(key)
+                bytes_left -= plan_bytes
+                embedding = self.transformer.time_embedder(plan.to(device))
+                cache.prepare(embedding)
+                for projection in projections:
+                    projection(embedding)
+        logger.info(
+            "MiniMax-H3 startup AdaLN cache warmed: %d projections computed, %d reused",
+            cache.misses - misses,
+            cache.hits - hits,
         )
 
     def _configure_adaln_sidecar(

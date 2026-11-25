@@ -853,6 +853,9 @@ class DiffusionWorker:
                 custom_pipeline_name=custom_pipeline_name,
                 initialize_lora=self.init_lora_manager,
             )
+            if self.od_config.lora_application == "startup-merge" and load_format != "dummy":
+                assert self.model_runner.pipeline is not None
+                self.model_runner.pipeline.warmup_startup_adaln_cache()
             current_omni_platform.synchronize()
             gc.collect()
         process_memory = get_process_gpu_memory(self.local_rank)

@@ -120,3 +120,129 @@ def test_startup_merge_npu_quantizes_original_qkv_once(monkeypatch, checkpoint_f
         with torch.inference_mode():
             output = layer(torch.ones(2, 128, dtype=torch.bfloat16, device=device))[0]
         assert torch.isfinite(output).all()
+
+
+@hardware_test(res={"npu": "A5"}, num_cards=1)
+def test_startup_adaln_warmup_hits_before_first_npu_projection(monkeypatch, tmp_path):
+    from tests.diffusion.models.minimax_h3.test_startup_lora import _adaln_warmup_pipeline, _warmup_plans
+    from vllm_omni.inputs.data import OmniDiffusionSamplingParams
+
+    device, config = _prepare(monkeypatch)
+    pipeline = _adaln_warmup_pipeline(monkeypatch, tmp_path, device=device, vllm_config=config)
+    transformer = pipeline.transformer
+    projection = transformer.blocks[0].adaln_proj
+    generator = torch.Generator().manual_seed(562)
+    a, b = torch.randn(2, 4, generator=generator), torch.randn(72, 2, generator=generator)
+    name = "transformer.blocks.0.adaln_proj.linear"
+    adapter = LoRAModel(1, 2, {name: LoRALayerWeights(name, 2, 2, a, b)})
+    fused = MiniMaxH3StartupLoRA(adapter, 0.7).merge(
+        "blocks.0.adaln_proj.linear.weight", projection.linear.weight.detach().cpu()
+    )
+    with torch.no_grad():
+        projection.linear.weight.copy_(fused.to(device))
+    projections = [projection, transformer.final_layer.adaln_proj]
+    references = []
+    cache = transformer.adaln_cache
+    cache.max_bytes = 0
+    with torch.inference_mode():
+        for plan in _warmup_plans():
+            embedding = transformer.time_embedder(plan.to(device))
+            references.append([tuple(value.cpu() for value in owner(embedding)) for owner in projections])
+    cache.max_bytes = 256 * 1024**2
+    with torch.inference_mode():
+        pipeline.warmup_startup_adaln_cache()
+    misses = cache.misses
+    assert misses == 8
+    pipeline._prepare_adaln_adapter(OmniDiffusionSamplingParams(num_inference_steps=4))
+
+    def reject_projection(*args, **kwargs):
+        raise AssertionError("AdaLN Linear executed after fixed-schedule startup warmup")
+
+    for owner in projections:
+        monkeypatch.setattr(owner.linear, "forward", reject_projection)
+    with torch.inference_mode():
+        for plan, expected in zip(_warmup_plans(), references, strict=True):
+            embedding = transformer.time_embedder(plan.to(device))
+            cache.prepare(embedding)
+            for owner, reference in zip(projections, expected, strict=True):
+                for actual, value in zip(owner(embedding), reference, strict=True):
+                    torch.testing.assert_close(actual.cpu(), value, rtol=0, atol=0)
+    assert cache.misses == misses and cache.hits == 8
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@hardware_test(res={"npu": "A5"}, num_cards=1)
+def test_startup_npu_fp32_fusion_preserves_target_dtype_and_precision_policy(monkeypatch, dtype):
+    import torch_npu
+    from torch_npu.npu.npu_config import _CubeMathType
+
+    device, _ = _prepare(monkeypatch)
+    generator = torch.Generator().manual_seed(791)
+    a, b = torch.randn(64, 128, generator=generator), torch.randn(192, 64, generator=generator)
+    source = torch.randn(192, 128, generator=generator).bfloat16()
+    name = "transformer.blocks.0.adaln_proj.linear"
+    adapter = LoRAModel(1, 64, {name: LoRALayerWeights(name, 64, 64, a, b)})
+    fusion = MiniMaxH3StartupLoRA(adapter, 0.7)
+    monkeypatch.setattr(fusion, "_NPU_ROWS_PER_TILE", 64)
+    previous_hf32 = torch_npu.npu.matmul.allow_hf32
+    previous_cube = torch_npu.npu.matmul.cube_math_type
+    try:
+        # An explicit reduced-precision serving policy must be suspended for the
+        # fusion and restored before the loader invokes its quantization.
+        torch_npu.npu.matmul.allow_hf32 = True
+        if previous_cube is not None:
+            torch_npu.npu.matmul.cube_math_type = _CubeMathType.USE_HF32
+        actual = fusion.merge("blocks.0.adaln_proj.linear.weight", source, output_dtype=dtype, device=device)
+        assert actual.device == device and actual.dtype == dtype
+        assert torch_npu.npu.matmul.allow_hf32
+        if previous_cube is not None:
+            assert torch_npu.npu.matmul.cube_math_type == _CubeMathType.USE_HF32
+        else:
+            assert torch_npu.npu.matmul.cube_math_type is None
+        reference = (source.double() + 0.7 * (b.double() @ a.double())).to(dtype)
+        rtol = {torch.float16: 0.001, torch.bfloat16: 0.008, torch.float32: 2e-6}[dtype]
+        torch.testing.assert_close(actual.cpu(), reference, rtol=rtol, atol=5e-6)
+        fusion.validate()
+    finally:
+        if previous_cube is not None:
+            torch_npu.npu.matmul.cube_math_type = previous_cube
+        torch_npu.npu.matmul.allow_hf32 = previous_hf32
+
+
+@hardware_test(res={"npu": "A5"}, num_cards=1)
+def test_startup_npu_partial_packed_qkv_keeps_unadapted_slices(monkeypatch):
+    from vllm.lora.lora_weights import PackedLoRALayerWeights
+
+    device, _ = _prepare(monkeypatch)
+    a, b = torch.full((4, 128), 0.125), torch.full((128, 4), 0.25)
+    name = "transformer.blocks.0.attn.qkv_proj"
+    packed = PackedLoRALayerWeights(name, 4, [4, 4, 4], [a, None, None], [b, None, None], scaling=[1.0, 1.0, 1.0])
+    fusion = MiniMaxH3StartupLoRA(LoRAModel(1, 4, {name: packed}), 0.7)
+    source = torch.ones(384, 128, dtype=torch.bfloat16)
+    actual = fusion.merge("blocks.0.attn.qkv_proj.weight", source, output_dtype=torch.float32, device=device)
+    expected = source.float()
+    expected[:128] += 0.7 * (b @ a)
+    assert actual.device == device and actual.dtype == torch.float32
+    torch.testing.assert_close(actual.cpu(), expected, rtol=1e-6, atol=1e-7)
+    fusion.validate()
+
+
+@hardware_test(res={"npu": "A5"}, num_cards=1)
+def test_startup_npu_overflow_rejects_weights_and_restores_precision_policy(monkeypatch):
+    import torch_npu
+
+    device, _ = _prepare(monkeypatch)
+    a, b = torch.full((4, 128), 500.0), torch.full((192, 4), 500.0)
+    name = "transformer.blocks.0.adaln_proj.linear"
+    adapter = LoRAModel(1, 4, {name: LoRALayerWeights(name, 4, 4, a, b)})
+    fusion = MiniMaxH3StartupLoRA(adapter, 1.0)
+    before_hf32 = torch_npu.npu.matmul.allow_hf32
+    before_cube = torch_npu.npu.matmul.cube_math_type
+    with pytest.raises(ValueError, match="non-finite weights"):
+        fusion.merge(
+            "blocks.0.adaln_proj.linear.weight", torch.ones(192, 128), output_dtype=torch.float16, device=device
+        )
+    assert torch_npu.npu.matmul.allow_hf32 == before_hf32
+    assert torch_npu.npu.matmul.cube_math_type == before_cube
+    with pytest.raises(ValueError, match="targets were not loaded"):
+        fusion.validate()
