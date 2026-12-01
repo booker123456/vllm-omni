@@ -81,18 +81,34 @@ def test_prepare_dit_weight_checks_the_actual_format(monkeypatch, mocker, format
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "fallback"),
     [
-        RuntimeError("activationType swiglu is not supported"),
-        TypeError("got an unexpected keyword argument 'activation_type'"),
-        TypeError("got an unexpected keyword argument 'x2scale_dtype'"),
-        RuntimeError("undefined symbol: aclnnQuantMatmulActivationQuant"),
-        RuntimeError("out of memory"),
-        None,
+        pytest.param(RuntimeError("activationType swiglu is not supported"), True, id="unsupported-activation"),
+        pytest.param(
+            TypeError("got an unexpected keyword argument 'activation_type'"), True, id="old-activation-keyword"
+        ),
+        pytest.param(TypeError("got an unexpected keyword argument 'x2scale_dtype'"), True, id="old-scale-keyword"),
+        pytest.param(RuntimeError("undefined symbol: aclnnQuantMatmulActivationQuant"), True, id="missing-symbol"),
+        pytest.param(
+            RuntimeError(
+                "ninja is required to JIT compile operator 'quant_matmul_activation_quant', please install it"
+            ),
+            True,
+            id="missing-ninja",
+        ),
+        pytest.param(
+            RuntimeError("Failed to JIT compile operator 'quant_matmul_activation_quant': missing compiler header"),
+            True,
+            id="unavailable-extension",
+        ),
+        pytest.param(
+            RuntimeError("Failed to JIT compile operator 'other_operator': error"), False, id="other-operator"
+        ),
+        pytest.param(RuntimeError("out of memory"), False, id="oom"),
+        pytest.param(None, False, id="available"),
     ],
-    ids=["unsupported-activation", "old-activation-keyword", "old-scale-keyword", "missing-symbol", "oom", "available"],
 )
-def test_fused_dispatch_only_recovers_unavailable_runtime(monkeypatch, mocker, failure):
+def test_fused_dispatch_only_recovers_unavailable_runtime(monkeypatch, mocker, failure, fallback):
     dev = mocker.Mock(spec=torch.device, type="npu")
     x = mocker.Mock(spec=torch.Tensor, device=dev, dtype=torch.bfloat16, ndim=2, shape=(8, 64))
     x.numel.return_value = 512
@@ -117,9 +133,10 @@ def test_fused_dispatch_only_recovers_unavailable_runtime(monkeypatch, mocker, f
         assert fusion.try_quantmm_swiglu(x, weight, scales, quantize) == op.return_value
         assert op.call_args.kwargs["activation_type"] == "swiglu"
         assert op.call_args.kwargs["x2scale_dtype"] == e8m0_code
-    elif str(failure) == "out of memory":
-        with pytest.raises(RuntimeError, match="out of memory"):
+    elif not fallback:
+        with pytest.raises(type(failure)) as exc:
             fusion.try_quantmm_swiglu(x, weight, scales, quantize)
+        assert exc.value is failure
         assert not fusion._runtime_unavailable
     else:
         assert fusion.try_quantmm_swiglu(x, weight, scales, quantize) is None

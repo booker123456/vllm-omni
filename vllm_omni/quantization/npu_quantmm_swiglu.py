@@ -68,7 +68,10 @@ def _missing_swiglu_support(error: Exception) -> bool:
     missing_symbol = "aclnnquantmatmulactivationquant" in message and any(
         text in message for text in ("undefined symbol", "not found", "does not exist", "failed to get")
     )
-    return missing_symbol or old_wrapper or (activation and unsupported)
+    jit_unavailable = message.startswith(
+        (f"ninja is required to jit compile operator '{_OPERATOR}'", f"failed to jit compile operator '{_OPERATOR}'")
+    )
+    return jit_unavailable or missing_symbol or old_wrapper or (activation and unsupported)
 
 
 def _warn_unavailable(message: str) -> None:
