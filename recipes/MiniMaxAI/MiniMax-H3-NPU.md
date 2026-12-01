@@ -492,15 +492,14 @@ T2VA only; FL2VA and Ref2VA are not supported, and neither
 `--enable-cpu-offload` nor `--enable-layerwise-offload` may be combined with
 it.
 
-## Optional quantized SwiGLU on Ascend A5
+## Quantized SwiGLU on Ascend A5
 
-For a resident MiniMax-H3 DiT with compatible online MXFP8 projections and
-DiT TP=1, set `minimax_h3_dit_quantmm_swiglu` to `true` in
-`--additional-config` to use the CANN fused gate/up projection, SwiGLU, and
-output requantization. The gate/up weight is converted to NZ during loading
-and reused by the existing matmul when falling back. The original path runs when
-the CANN interface or NZ layout is unavailable, or the inputs are unsupported.
-This option does not select or change quantization.
+A resident MiniMax-H3 DiT with compatible online MXFP8 projections and
+DiT TP=1 automatically uses the CANN fused gate/up projection, SwiGLU, and
+output requantization on Ascend A5. During loading, the runtime checks for the
+CANN interface and prepares the gate/up weight in NZ. The original path runs if
+the interface or NZ layout is unavailable, or if the inputs are unsupported.
+When an NZ weight is available, the original matmul can reuse it.
 
 ## Optional LiteVAE video decoder
 

@@ -43,6 +43,7 @@ from vllm_omni.diffusion.layers.norm import RMSNorm
 from vllm_omni.diffusion.layers.rope import RotaryEmbedding
 from vllm_omni.diffusion.offloader.config import OffloadStrategy, resolve_offload
 from vllm_omni.diffusion.offloader.module_residency import BoundedAllocatorCache, PinnedModuleStager
+from vllm_omni.platforms import current_omni_platform
 
 from .adaln_cache import MiniMaxH3RuntimeAdalnCache
 from .ops.fc1_swiglu import fc1_swiglu, fc1_swiglu_supported
@@ -627,25 +628,19 @@ class MiniMaxH3MLP(nn.Module):
             quant_config=quant_config,
             prefix=f"{prefix}.fc2",
         )
-        self._quantmm_swiglu_enabled = False
         config = get_current_diffusion_config_or_none()
-        if config is not None:
-            additional = config.additional_config or {}
-            enabled = additional.get("minimax_h3_dit_quantmm_swiglu", False)
-            if not isinstance(enabled, bool):
-                raise ValueError("minimax_h3_dit_quantmm_swiglu must be a boolean")
-            self._quantmm_swiglu_enabled = (
-                enabled
-                and self.fc1.tp_size == self.fc2.tp_size == 1
-                and resolve_offload(config).strategy is OffloadStrategy.NONE
-                and not additional.get("minimax_h3_file_backed_offload")
-                and not config.parallel_config.use_hsdp
-            )
-            if self._quantmm_swiglu_enabled:
-                self.fc1._prepare_nz_for_quantmm_swiglu = True
+        if (
+            config is not None
+            and current_omni_platform.is_npu()
+            and self.fc1.tp_size == self.fc2.tp_size == 1
+            and resolve_offload(config).strategy is OffloadStrategy.NONE
+            and not (config.additional_config or {}).get("minimax_h3_file_backed_offload")
+            and not config.parallel_config.use_hsdp
+        ):
+            self.fc1._prepare_nz_for_quantmm_swiglu = True
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self._quantmm_swiglu_enabled:
+        if getattr(self.fc1, "_quantmm_swiglu_nz_ready", False):
             result = self._try_quantmm_swiglu(x)
             if result is not None:
                 return result
@@ -678,7 +673,6 @@ class MiniMaxH3MLP(nn.Module):
         if (
             type(method1) is not NPUMxfp8OnlineLinearMethod
             or type(method2) is not NPUMxfp8OnlineLinearMethod
-            or not getattr(fc1, "_quantmm_swiglu_nz_ready", False)
             or not getattr(fc2, "_already_called_process_weights_after_loading", False)
             or fc1.weight.shape != (x.shape[-1], 2 * fc2.weight.shape[0])
             or fc2.weight.device != x.device
