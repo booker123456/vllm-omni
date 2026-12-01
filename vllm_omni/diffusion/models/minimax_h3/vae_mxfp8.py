@@ -14,10 +14,11 @@ from torch import nn
 from vllm.logger import init_logger
 
 from vllm_omni.diffusion.attention.backends.abstract import AttentionMetadata
-from vllm_omni.diffusion.config import get_current_diffusion_config_or_none
 from vllm_omni.platforms.npu import is_a5
 from vllm_omni.quantization.component_config import ComponentQuantizationConfig
 from vllm_omni.quantization.npu_quantmm_swiglu import try_quantmm_swiglu
+
+from .ops.vae import _npu_swiglu_forward
 
 if TYPE_CHECKING:
     from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
@@ -208,15 +209,8 @@ def install_h3_vae_mxfp8(
 
     from vllm_omni.diffusion.attention.backends.flash_attn import FlashAttentionImpl
 
-    diffusion_config = get_current_diffusion_config_or_none()
-    additional = (diffusion_config.additional_config or {}) if diffusion_config is not None else {}
-    enable_swiglu = additional.get("minimax_h3_video_vae_quantmm_swiglu", False)
-    if not isinstance(enable_swiglu, bool):
-        raise ValueError("minimax_h3_video_vae_quantmm_swiglu must be a boolean")
-
     targets: list[tuple[nn.Module, str]] = []
     attention_layers: list[tuple[nn.Module, FlashAttentionImpl]] = []
-    swiglu_layers: set[nn.Module] = set()
     for block in blocks:
         attention = getattr(block, "attn", None)
         if not isinstance(attention, nn.Module) or not callable(getattr(type(attention), "perform_attention", None)):
@@ -254,22 +248,14 @@ def install_h3_vae_mxfp8(
                 ):
                     raise ValueError(f"Unsupported video_vae MXFP8 projection: {name}")
                 targets.append((owner, name))
-        if (
-            enable_swiglu
-            and load_device.type == "npu"
-            and getattr(feed_forward, "use_gated", False)
-            and type(getattr(feed_forward, "act_fn", None)) is nn.SiLU
-            and callable(getattr(feed_forward, "_forward_impl", None))
-            and not getattr(feed_forward, "_compile_forward_enabled", False)
-            and getattr(feed_forward, "_compiled_forward", None) is None
-            and feed_forward.w1.out_features == 2 * feed_forward.w2.in_features
-        ):
-            swiglu_layers.add(feed_forward)
-
     for owner, name in targets:
         setattr(owner, name, _NPUMxfp8VideoVAELinear(getattr(owner, name), config, device, load_device))
-    for feed_forward in swiglu_layers:
-        feed_forward._forward_impl = partial(_forward_quantmm_swiglu, feed_forward, feed_forward._forward_impl)
+    if load_device.type == "npu":
+        for block in blocks:
+            feed_forward = block.ff
+            activation_only = getattr(feed_forward, "_forward_impl", None)
+            if getattr(activation_only, "__func__", None) is _npu_swiglu_forward:
+                feed_forward._forward_impl = partial(_forward_quantmm_swiglu, feed_forward, activation_only)
     for attention, backend in attention_layers:
         attention._omni_mxfp8_fa = backend
         attention.perform_attention = MethodType(_perform_mxfp8_attention_npu, attention)
