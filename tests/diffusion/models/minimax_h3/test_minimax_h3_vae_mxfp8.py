@@ -249,3 +249,41 @@ def test_video_vae_mxfp8_releases_replaced_linear_before_next_conversion(monkeyp
 
     assert original_qkv() is None
     assert isinstance(block.attn.to_qkv, nn.Identity)
+
+
+@pytest.mark.parametrize("fused_available", [False, True])
+def test_video_vae_quantmm_swiglu_preserves_installed_fallback(mocker, fused_available):
+    device = mocker.Mock(spec=torch.device, type="npu")
+    x = mocker.Mock(spec=torch.Tensor, device=device, dtype=torch.float32, shape=(2, 3, 64))
+    x.numel.return_value = 384
+    feed_forward = nn.Module().eval()
+    feed_forward.w1, feed_forward.w2 = mocker.Mock(), mocker.Mock()
+    feed_forward.w2.weight.device = device
+    feed_forward.w2.out_features = 64
+    fallback = mocker.Mock()
+    hidden = (object(), object())
+    fused = mocker.patch.object(vae_mxfp8, "try_quantmm_swiglu", return_value=hidden if fused_available else None)
+    mocker.patch.object(torch, "is_autocast_enabled", return_value=True)
+    mocker.patch.object(torch, "get_autocast_dtype", return_value=torch.float16)
+
+    result = vae_mxfp8._forward_quantmm_swiglu(feed_forward, fallback, x)
+
+    fused.assert_called_once_with(
+        x,
+        feed_forward.w1.weight,
+        feed_forward.w1.weight_scale,
+        feed_forward.w1._method._quantize_activation,
+        feed_forward.w1.bias,
+        activation_dtype=torch.float16,
+    )
+    x.to.assert_not_called()
+    down = feed_forward.w2._method._quant_matmul
+    if fused_available:
+        fallback.assert_not_called()
+        down.assert_called_once_with(*hidden, feed_forward.w2, feed_forward.w2.bias, torch.float16)
+        down.return_value.reshape.assert_called_once_with(2, 3, 64)
+        assert result is down.return_value.reshape.return_value
+    else:
+        down.assert_not_called()
+        fallback.assert_called_once_with(x)
+        assert result is fallback.return_value
