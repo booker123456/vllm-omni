@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
+from inspect import signature
 from types import FunctionType, MethodType
 from typing import Any
 
@@ -236,6 +237,100 @@ def _npu_rotary(
     return native(x, rotary) if result is None else result
 
 
+def _npu_eagle_attention(
+    self: nn.Module,
+    hidden_states: torch.Tensor,
+    rotary_pos_emb: tuple[torch.Tensor, torch.Tensor] | None = None,
+    pack_info: dict[str, Any] | None = None,
+) -> torch.Tensor:
+    pack_info = {} if pack_info is None else pack_info
+    if (
+        self.training
+        or torch.is_grad_enabled()
+        or torch.compiler.is_compiling()
+        or self.spatial_parallel
+        or hidden_states.device.type != "npu"
+        or hidden_states.ndim != 3
+        or rotary_pos_emb is None
+    ):
+        return self._omni_attention_fallback(hidden_states, rotary_pos_emb, pack_info)
+
+    batch, seq, _ = hidden_states.shape
+    cos, sin = rotary_pos_emb
+    if (
+        cos.ndim != 4
+        or cos.shape != sin.shape
+        or cos.shape[0] not in (1, batch)
+        or cos.shape[1:] != (seq, 1, 48)
+        or cos.device != hidden_states.device
+        or sin.device != cos.device
+        or not cos.is_floating_point()
+        or not sin.is_floating_point()
+        or not 0 < batch * seq * self.heads * 3 * 64 <= 2**31 - 1
+    ):
+        return self._omni_attention_fallback(hidden_states, rotary_pos_emb, pack_info)
+
+    projected = self.to_qkv(hidden_states).reshape(batch, seq, self.heads, 3, 64)
+    if projected.dtype in (torch.bfloat16, torch.float16):
+        # H3 projects Q,K,V per head. Eagle groups all heads by projection.
+        packed = projected.transpose(2, 3).reshape(batch, seq, 3 * self.heads, 64).contiguous()
+        query, key, value = self._omni_eagle_op(
+            packed,
+            None,
+            None,
+            cos.to(packed.dtype).contiguous(),
+            sin.to(packed.dtype).contiguous(),
+            [self.heads] * 3,
+            norm_type=2,
+            rope_mode=1,
+            rotary_dim=48,
+            epsilon=self.norm_q.eps,
+            output_bnsd=False,
+            norm_out_fp32=False,
+        )
+    else:
+        query, key, value = projected.unbind(3)
+        rotary = self._omni_rotary
+        query = rotary(self.norm_q(query.float()).to(query.dtype), rotary_pos_emb)
+        key = rotary(self.norm_k(key.float()).to(key.dtype), rotary_pos_emb)
+    attended = self.perform_attention(query, key, value, pack_info)
+    return self.to_out(attended.reshape(batch, seq, -1))
+
+
+def _install_eagle_attention(attn: nn.Module) -> None:
+    if (
+        getattr(attn, "dim_head", None) != 64
+        or not isinstance(getattr(attn, "heads", None), int)
+        or not 1 <= attn.heads <= 128
+        or getattr(attn, "spatial_parallel", True)
+        or getattr(getattr(attn, "to_qkv", None), "out_features", None) != 3 * attn.heads * 64
+        or not callable(getattr(attn, "perform_attention", None))
+        or not callable(getattr(attn, "to_out", None))
+        or not all(
+            type(norm) is nn.RMSNorm
+            and norm.normalized_shape == (64,)
+            and norm.weight is None
+            and getattr(norm.forward, "__func__", None) is _npu_rms_norm
+            for norm in (getattr(attn, "norm_q", None), getattr(attn, "norm_k", None))
+        )
+        or attn.norm_q.eps is None
+        or attn.norm_q.eps != attn.norm_k.eps
+        or not _uses_fp32_attention_norm(attn)
+    ):
+        return
+    try:
+        from mindiesd.fused_ops import eagle_split_norm_rope_concat
+    except ImportError:
+        return
+    # MindIE-SD before #958 only supports 128-wide heads and keeps Norm in FP32.
+    if "norm_out_fp32" not in signature(eagle_split_norm_rope_concat).parameters:
+        return
+    attn._omni_eagle_op = eagle_split_norm_rope_concat
+    attn._omni_rotary = attn.forward.__func__.__globals__["apply_rotary_pos_emb"]
+    attn._omni_attention_fallback = attn.forward
+    attn.forward = MethodType(_npu_eagle_attention, attn)
+
+
 def _npu_swiglu_forward(self: nn.Module, x: torch.Tensor) -> torch.Tensor:
     return self.w2(self._omni_silu_and_mul(self.w1(x)))
 
@@ -292,6 +387,7 @@ def _install_npu_operators(decoder: nn.Module) -> bool:
                     rotary_forwards[forward] = patched
             if forward in rotary_forwards:
                 attn.forward = MethodType(rotary_forwards[forward], attn)
+                _install_eagle_attention(attn)
 
         ff = getattr(block, "ff", None)
         if (
