@@ -1,0 +1,7 @@
+Video session started: request_id=video_stream-b2fd7e708ad043419b07e708ac818929 format=m4s
+[chunk 001] kind=media bytes=1065454 frames=13 generation_chunk=0 active_interactions=[] elapsed=12.12s total_bytes=1065454 total_frames=0 total_elapsed=12.12s
+[chunk 002] kind=media bytes=1029471 frames=12 generation_chunk=1 active_interactions=[] elapsed=6.97s total_bytes=2094925 total_frames=10 total_elapsed=19.08s
+[chunk 003] kind=media bytes=1026691 frames=12 generation_chunk=2 active_interactions=[] elapsed=5.44s total_bytes=3121616 total_frames=23 total_elapsed=24.52s
+[chunk 004] kind=trailer bytes=80563 frames=0 generation_chunk=None active_interactions=[] elapsed=0.01s total_bytes=3202179 total_frames=36 total_elapsed=24.54s
+Session complete: {"type": "session.done", "request_id": "video_stream-b2fd7e708ad043419b07e708ac818929", "chunks": 4, "stopped": false}
+[decode] total_frames=37 status=complete total_elapsed=24.54s

@@ -1,0 +1,14 @@
+Video session started: request_id=video_stream-e39de16da5a948fea70356bf3bd503e5 format=m4s
+[chunk 001] kind=media bytes=754 frames=1 generation_chunk=0 active_interactions=[] elapsed=6.63s total_bytes=754 total_frames=0 total_elapsed=6.63s
+[chunk 002] kind=media bytes=136684 frames=4 generation_chunk=1 active_interactions=[] elapsed=2.38s total_bytes=137438 total_frames=0 total_elapsed=9.01s
+[chunk 003] kind=media bytes=100066 frames=4 generation_chunk=2 active_interactions=[] elapsed=2.39s total_bytes=237504 total_frames=4 total_elapsed=11.40s
+[chunk 004] kind=media bytes=98748 frames=4 generation_chunk=3 active_interactions=[] elapsed=2.46s total_bytes=336252 total_frames=8 total_elapsed=13.87s
+[chunk 005] kind=media bytes=97347 frames=4 generation_chunk=4 active_interactions=[] elapsed=2.46s total_bytes=433599 total_frames=12 total_elapsed=16.33s
+[chunk 006] kind=media bytes=96759 frames=4 generation_chunk=5 active_interactions=[] elapsed=2.44s total_bytes=530358 total_frames=16 total_elapsed=18.77s
+[chunk 007] kind=media bytes=97176 frames=4 generation_chunk=6 active_interactions=[] elapsed=2.44s total_bytes=627534 total_frames=20 total_elapsed=21.21s
+[chunk 008] kind=media bytes=91450 frames=4 generation_chunk=7 active_interactions=[] elapsed=2.43s total_bytes=718984 total_frames=24 total_elapsed=23.65s
+[chunk 009] kind=media bytes=95829 frames=4 generation_chunk=8 active_interactions=[] elapsed=2.42s total_bytes=814813 total_frames=28 total_elapsed=26.07s
+[chunk 010] kind=media bytes=98214 frames=4 generation_chunk=9 active_interactions=[] elapsed=2.37s total_bytes=913027 total_frames=32 total_elapsed=28.43s
+[chunk 011] kind=trailer bytes=23967 frames=0 generation_chunk=None active_interactions=[] elapsed=0.01s total_bytes=936994 total_frames=36 total_elapsed=28.44s
+Session complete: {"type": "session.done", "request_id": "video_stream-e39de16da5a948fea70356bf3bd503e5", "chunks": 11, "stopped": false}
+[decode] total_frames=37 status=complete total_elapsed=28.45s

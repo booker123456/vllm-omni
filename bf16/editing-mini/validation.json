@@ -1,0 +1,18 @@
+{
+  "codec": "h264",
+  "width": 832,
+  "height": 1248,
+  "fps": "24",
+  "video_frames": 37,
+  "stream_messages": 11,
+  "variant": "editing-mini",
+  "backbone": "bf16",
+  "refiner": "int8",
+  "seed": 42,
+  "backbone_preset": 512,
+  "hardware": "Ascend 950DT",
+  "devices": 1,
+  "video_first_pts_s": 0.0,
+  "video_end_s": 1.5416666666666667,
+  "revision": "89734d432d2eebebdbf66b4615e73961ed232265"
+}
