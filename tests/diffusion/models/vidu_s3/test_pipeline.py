@@ -324,8 +324,7 @@ def test_pipeline_rejects_a_task_type_that_does_not_match_the_variant(tmp_path):
 @pytest.mark.parametrize(
     ("variant", "parallel", "message"),
     [
-        # Pro shards over the TP group, so the world must be exactly those 4 ranks.
-        ("editing-pro", DiffusionParallelConfig(tensor_parallel_size=1, ulysses_degree=4), "tensor_parallel_size=4"),
+        ("editing-pro", DiffusionParallelConfig(tensor_parallel_size=1, ulysses_degree=2), "tensor_parallel_size=4"),
         ("editing-pro", DiffusionParallelConfig(tensor_parallel_size=4, ulysses_degree=2), "tensor_parallel_size=4"),
         # Mini shards over the Ulysses group, so no other axis may take ranks.
         ("editing-mini", DiffusionParallelConfig(ulysses_degree=2, tensor_parallel_size=2), "sequence group"),
@@ -346,12 +345,70 @@ def test_pipeline_rejects_parallel_layouts(tmp_path, variant, parallel, message)
         ("editing-mini", DiffusionParallelConfig(ulysses_degree=2)),
         ("editing-mini", DiffusionParallelConfig(ulysses_degree=4)),
         ("editing-pro", DiffusionParallelConfig(tensor_parallel_size=4)),
+        ("editing-pro", DiffusionParallelConfig(ulysses_degree=4)),
         ("avatar-mini", DiffusionParallelConfig(ulysses_degree=2)),
         ("avatar-pro", DiffusionParallelConfig(tensor_parallel_size=4)),
+        ("avatar-pro", DiffusionParallelConfig(ulysses_degree=4)),
     ],
 )
 def test_pipeline_accepts_supported_parallel_layouts(tmp_path, variant, parallel):
     ViduS3Pipeline(od_config=_config_for(tmp_path, variant, parallel))
+
+
+@pytest.mark.parametrize("mode", ["tp", "ep"])
+def test_pro_uses_ulysses_group_for_attention_and_experts(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from vllm_omni.diffusion.models.vidu_s3 import moe_backbone
+
+    config = _config_for(tmp_path, "avatar-pro", DiffusionParallelConfig(ulysses_degree=4))
+    config.model_config["moe_parallel_mode"] = mode
+    pipeline = ViduS3Pipeline(od_config=config)
+    group = object()
+    monkeypatch.setattr(pipeline_vidu_s3, "get_sp_group", lambda: SimpleNamespace(ulysses_group=group))
+    monkeypatch.setattr(moe_backbone, "ViduS3MoEBackbone", lambda **kwargs: kwargs)
+    kwargs = pipeline.load_backbone()
+    assert kwargs["tp_group"] is group
+    assert kwargs["attention_ulysses"]
+    assert kwargs["moe_parallel_mode"] == mode
+    assert not pipeline.text_encoder_sharded
+    assert pipeline.text_encoder_device.type == "cpu"
+
+
+def test_pro_expert_parallel_requires_ulysses(tmp_path):
+    config = _config_for(tmp_path, "avatar-pro", DiffusionParallelConfig(tensor_parallel_size=4))
+    config.model_config["moe_parallel_mode"] = "ep"
+    with pytest.raises(ValueError, match="requires TP1 and Ulysses SP4"):
+        ViduS3Pipeline(od_config=config)
+
+
+def test_pro_ulysses_encodes_with_independent_tp_group(tmp_path, monkeypatch):
+    from vllm.distributed import parallel_state as vllm_parallel_state
+
+    parallel = DiffusionParallelConfig(ulysses_degree=4, text_encoder_tp_size=4)
+    config = _config_for(tmp_path, "avatar-pro", parallel)
+    config.model_config["moe_parallel_mode"] = "ep"
+    local_device = torch.device("cuda:3")
+    monkeypatch.setattr(pipeline_vidu_s3, "get_local_device", lambda: local_device)
+    pipeline = ViduS3Pipeline(od_config=config)
+    global_tp = object()
+    encoder_tp = object()
+    monkeypatch.setattr(vllm_parallel_state, "_TP", global_tp)
+    pipeline.text_encoder_tp_group = encoder_tp
+    pipeline.tokenizer = object()
+    pipeline.text_encoder = torch.nn.Identity()
+
+    def encode(tokenizer, model, prompts):
+        assert vllm_parallel_state.get_tp_group() is encoder_tp
+        raise RuntimeError("encode failed")
+
+    monkeypatch.setattr(pipeline_vidu_s3, "encode_prompts", encode)
+    assert parallel.world_size == 4
+    assert pipeline.text_encoder_device == local_device
+    assert pipeline.text_encoder_sharded
+    with pytest.raises(RuntimeError, match="encode failed"):
+        pipeline._encode_text(["prompt"], object())
+    assert vllm_parallel_state.get_tp_group() is global_tp
 
 
 # ---------------------------------------------------------------------------

@@ -202,20 +202,33 @@ def load_weights(
     tp_size: int = 1,
     unused_checkpoint_keys: Collection[str] = (),
 ) -> None:
-    """Read shared tensors or this rank's leading-axis slice; never quantize or repack."""
+    """Load the released shards in the layout required by each module."""
     expected = model.state_dict()
     rank_keys = set()
+    merged_rank_keys = set()
     dense_slices = {}
+    expert_slices = {}
     for prefix, module in model.named_modules():
         for key, layout in getattr(module, "checkpoint_slices", {}).items():
             dense_slices[f"{prefix}.{key}"] = layout
+        expert_slice = getattr(module, "checkpoint_expert_slice", None)
+        if expert_slice is not None:
+            first, total = expert_slice
+            for key in module[0].state_dict():
+                names = tuple(f"{prefix}.{part}.{key}" for part in range(tp_size))
+                shared = key == "linear_fc1.inv_smooth"
+                expert_slices[f"{prefix}.{key}"] = (names, first, total, shared)
         partition = getattr(module, "tp_partition", None)
         if partition is not None:
-            rank_keys.update(
+            keys = (
                 f"{prefix}.{name}"
                 for name in module.state_dict()
                 if not (partition == "column" and name == "inv_smooth")
             )
+            if getattr(module, "checkpoint_merge_tp", False):
+                merged_rank_keys.update(keys)
+            else:
+                rank_keys.update(keys)
     if path.name.endswith(".safetensors.index.json"):
         weight_map = json.loads(path.read_text(encoding="utf-8"))["weight_map"]
         shards = {}
@@ -231,6 +244,21 @@ def load_weights(
             if names is not None and set(source.keys()) != set(names):
                 raise ValueError(f"{filename}: shard keys do not match the HF index")
             for name in source.keys() if names is None else names:
+                if name in expert_slices:
+                    destinations, first, total, shared = expert_slices[name]
+                    target = expected[destinations[0]]
+                    last = first + target.shape[0]
+                    view = source.get_slice(name)
+                    full_shape = (total, *target.shape[1:])
+                    stored_shape = full_shape if shared else (tp_size, *full_shape)
+                    if tuple(view.get_shape()) != stored_shape:
+                        raise ValueError(f"{name}: expected stored shape {stored_shape}, got {tuple(view.get_shape())}")
+                    for shard, destination in enumerate(destinations):
+                        value = view[first:last] if shared else view[shard, first:last]
+                        if value.dtype != target.dtype:
+                            raise ValueError(f"{name}: expected {target.dtype}, got {value.dtype}")
+                        state[destination] = value
+                    continue
                 if name not in expected:
                     if name in unused_checkpoint_keys:
                         continue
@@ -239,6 +267,8 @@ def load_weights(
                 view = source.get_slice(name)
                 shape = tuple(view.get_shape())
                 stored_shape = (tp_size, *target.shape) if name in rank_keys else tuple(target.shape)
+                if name in merged_rank_keys:
+                    stored_shape = (tp_size, target.shape[0] // tp_size, *target.shape[1:])
                 if name in dense_slices:
                     axis, segments, full_width, start = dense_slices[name]
                     stored_shape = list(target.shape)
@@ -248,6 +278,8 @@ def load_weights(
                     raise ValueError(f"{name}: expected stored shape {stored_shape}, got {shape}")
                 if name in rank_keys:
                     value = view[tp_rank]
+                elif name in merged_rank_keys:
+                    value = source.get_tensor(name).reshape(target.shape)
                 elif name in dense_slices:
                     axis, segments, full_width, start = dense_slices[name]
                     local = target.shape[axis] // segments
