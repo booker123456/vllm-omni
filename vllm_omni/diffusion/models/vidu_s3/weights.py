@@ -208,7 +208,11 @@ def load_weights(
     merged_rank_keys = set()
     dense_slices = {}
     expert_slices = {}
+    merged_expert_weights = {}
     for prefix, module in model.named_modules():
+        expert_merge = getattr(module, "checkpoint_expert_merge", None)
+        if expert_merge is not None:
+            merged_expert_weights[f"{prefix}.weight"] = expert_merge
         for key, layout in getattr(module, "checkpoint_slices", {}).items():
             dense_slices[f"{prefix}.{key}"] = layout
         expert_slice = getattr(module, "checkpoint_expert_slice", None)
@@ -269,6 +273,12 @@ def load_weights(
                 stored_shape = (tp_size, *target.shape) if name in rank_keys else tuple(target.shape)
                 if name in merged_rank_keys:
                     stored_shape = (tp_size, target.shape[0] // tp_size, *target.shape[1:])
+                if name in merged_expert_weights:
+                    first, total, axis = merged_expert_weights[name]
+                    part_shape = list(target.shape)
+                    part_shape[0] = total
+                    part_shape[axis] //= tp_size
+                    stored_shape = (tp_size, *part_shape)
                 if name in dense_slices:
                     axis, segments, full_width, start = dense_slices[name]
                     stored_shape = list(target.shape)
@@ -278,6 +288,9 @@ def load_weights(
                     raise ValueError(f"{name}: expected stored shape {stored_shape}, got {shape}")
                 if name in rank_keys:
                     value = view[tp_rank]
+                elif name in merged_expert_weights:
+                    last = first + target.shape[0]
+                    value = torch.cat([view[part, first:last] for part in range(tp_size)], dim=axis)
                 elif name in merged_rank_keys:
                     value = source.get_tensor(name).reshape(target.shape)
                 elif name in dense_slices:

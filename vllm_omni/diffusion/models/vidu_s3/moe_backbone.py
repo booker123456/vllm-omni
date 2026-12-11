@@ -796,10 +796,16 @@ class MoE(nn.Module):
                 raise ValueError("Vidu S3 EP requires experts evenly divisible over the sequence group")
             self.local_experts = experts // size
             self.expert_start = dist.get_rank(tp_group) * self.local_experts
-            self.experts = nn.ModuleList(
-                GroupedMLP(self.local_experts, hidden, local_hidden, quantized=quantized) for _ in range(size)
-            )
-            self.experts.checkpoint_expert_slice = (self.expert_start, experts)
+            if quantized:
+                self.experts = nn.ModuleList(
+                    GroupedMLP(self.local_experts, hidden, local_hidden, quantized=True) for _ in range(size)
+                )
+                self.experts.checkpoint_expert_slice = (self.expert_start, experts)
+            else:
+                self.experts = GroupedMLP(self.local_experts, hidden, expert_hidden, quantized=False)
+                # BF16 weights are [expert, input, output]. Reassemble the FFN axis.
+                self.experts.linear_fc1.checkpoint_expert_merge = (self.expert_start, experts, 2)
+                self.experts.linear_fc2.checkpoint_expert_merge = (self.expert_start, experts, 1)
         else:
             self.experts = GroupedMLP(experts, hidden, local_hidden, quantized=quantized)
         if tp_group is not None and not self.expert_parallel:
@@ -825,11 +831,13 @@ class MoE(nn.Module):
         local_tokens = x.index_select(0, owned // indices.shape[1])
         routing = dispatch(local_ids.index_select(0, owned).unsqueeze(1), self.local_experts)
 
-        # Each original TP shard carries its own packed W4A8 scales (including
-        # FC2 channel scales). Preserve the shards and sum their partial results.
-        values = torch.zeros_like(local_tokens, dtype=torch.float32)
-        for shard in self.experts:
-            values.add_(shard(local_tokens, routing).float())
+        if isinstance(self.experts, nn.ModuleList):
+            # Each W4A8 shard has its own activation and output scales.
+            values = torch.zeros_like(local_tokens, dtype=torch.float32)
+            for shard in self.experts:
+                values.add_(shard(local_tokens, routing).float())
+        else:
+            values = self.experts(local_tokens, routing)
         reverse = torch.full(indices.shape, -1, device=indices.device, dtype=torch.int32)
         reverse.view(-1).index_copy_(0, owned, routing.reverse_indices.flatten().to(torch.int32))
         output = torch.empty_like(x)
