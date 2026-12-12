@@ -55,6 +55,7 @@ class ViduProjections:
     config: QuantizationConfig | None = None
     device: torch.device = torch.device("cpu")
     prefix: str = ""
+    use_ep: bool = False
 
     def child(self, name: str) -> ViduProjections:
         return replace(self, prefix=f"{self.prefix}.{name}")
@@ -62,7 +63,7 @@ class ViduProjections:
     def linear(
         self, name: str, native: type[nn.Module], inputs: int, outputs: int, *, dtype: torch.dtype | None
     ) -> nn.Module:
-        if self.config is None:
+        if self.config is None or self.use_ep:
             return native(inputs, outputs, bias=False, dtype=dtype)
         # The backbone is built on meta. Omni captures the actual load device
         # here and materializes this local matrix when its weight loader runs.

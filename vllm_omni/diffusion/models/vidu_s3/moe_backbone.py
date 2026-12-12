@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple, TypedDict
@@ -167,7 +168,12 @@ class ViduS3MoEBackbone(nn.Module):
                     quantized=backend == "w4a8",
                     first=i == 0,
                     last=i == depth - 1,
-                    projections=ViduProjections(quant_config, self.device, f"transformer.vidu_blocks.{i}"),
+                    projections=ViduProjections(
+                        quant_config,
+                        self.device,
+                        f"transformer.vidu_blocks.{i}",
+                        use_ep=os.getenv("VIDU_BACKEND") == "ep",
+                    ),
                     tp_group=tp_group,
                 )
                 for i in range(depth)
@@ -788,17 +794,31 @@ class MoE(nn.Module):
         super().__init__()
         self.tp_group = tp_group
         self.router = Router(hidden, experts, top_k, tp_group)
-        if tp_group is not None:
+        self.use_ep = projections.use_ep
+        if self.use_ep:
+            if quantized:
+                raise ValueError("MindIE-SD EP expects BF16 weights, optionally with online MXFP8")
+            if tp_group is None or dist.get_world_size(tp_group) != 4 or experts % 4:
+                raise ValueError("Vidu Pro MindIE-SD requires 4-way EP")
+            experts //= 4
+        elif tp_group is not None:
             size = dist.get_world_size(tp_group)
             expert_hidden = _local_ffn_width(expert_hidden, size, quantized)
         self.experts = GroupedMLP(
             experts, hidden, expert_hidden, quantized=quantized, projections=projections.child("experts")
         )
-        if tp_group is not None:
+        if self.use_ep:
+            for proj in (self.experts.linear_fc1, self.experts.linear_fc2):
+                proj.ep_partition = True
+        elif tp_group is not None:
             self.experts.linear_fc1.tp_partition = "column"
             self.experts.linear_fc2.tp_partition = "row"
 
     def run_experts(self, x: Tensor, weights: Tensor, indices: Tensor) -> Tensor:
+        if self.use_ep:
+            from vllm_omni.platforms.npu.models.vidu_s3_ep import run_ep_moe
+
+            return run_ep_moe(self, x, weights, indices)
         routing = dispatch(indices, self.router.gate.out_features)
         values = self.experts(x, routing)
         output = values.new_empty((x.shape[0], values.shape[1]))

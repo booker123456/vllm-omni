@@ -207,10 +207,13 @@ def load_weights(
     expected = model.state_dict(keep_vars=True)
     num_checkpoint_weights = len(expected)
     rank_keys = set()
+    ep_keys = set()
     dense_slices = {}
     for prefix, module in model.named_modules():
         for key, layout in getattr(module, "checkpoint_slices", {}).items():
             dense_slices[f"{prefix}.{key}"] = layout
+        if getattr(module, "ep_partition", False):
+            ep_keys.update(f"{prefix}.{key}" for key in module.state_dict())
         partition = getattr(module, "tp_partition", None)
         if partition is not None:
             rank_keys.update(
@@ -239,29 +242,32 @@ def load_weights(
                     raise ValueError(f"Unexpected weight: {name}")
                 target = expected.pop(name)
                 view = source.get_slice(name)
-                shape = tuple(view.get_shape())
-                stored_shape = (tp_size, *target.shape) if name in rank_keys else tuple(target.shape)
-                if name in dense_slices:
-                    axis, segments, full_width, start = dense_slices[name]
-                    stored_shape = list(target.shape)
-                    stored_shape[axis] = full_width * segments
-                    stored_shape = tuple(stored_shape)
-                if shape != stored_shape:
-                    raise ValueError(f"{name}: expected stored shape {stored_shape}, got {shape}")
-                if name in rank_keys:
-                    value = view[tp_rank]
-                elif name in dense_slices:
-                    axis, segments, full_width, start = dense_slices[name]
-                    local = target.shape[axis] // segments
-                    pieces = []
-                    for segment in range(segments):
-                        offset = segment * full_width + start
-                        selection = [slice(None)] * len(shape)
-                        selection[axis] = slice(offset, offset + local)
-                        pieces.append(view[tuple(selection)])
-                    value = torch.cat(pieces, dim=axis) if segments > 1 else pieces[0].contiguous()
+                if name in ep_keys:
+                    value = load_ep_expert(view, name, tp_rank, tp_size, target)
                 else:
-                    value = source.get_tensor(name)
+                    shape = tuple(view.get_shape())
+                    stored_shape = (tp_size, *target.shape) if name in rank_keys else tuple(target.shape)
+                    if name in dense_slices:
+                        axis, segments, full_width, start = dense_slices[name]
+                        stored_shape = list(target.shape)
+                        stored_shape[axis] = full_width * segments
+                        stored_shape = tuple(stored_shape)
+                    if shape != stored_shape:
+                        raise ValueError(f"{name}: expected stored shape {stored_shape}, got {shape}")
+                    if name in rank_keys:
+                        value = view[tp_rank]
+                    elif name in dense_slices:
+                        axis, segments, full_width, start = dense_slices[name]
+                        local = target.shape[axis] // segments
+                        pieces = []
+                        for segment in range(segments):
+                            offset = segment * full_width + start
+                            selection = [slice(None)] * len(shape)
+                            selection[axis] = slice(offset, offset + local)
+                            pieces.append(view[tuple(selection)])
+                        value = torch.cat(pieces, dim=axis) if segments > 1 else pieces[0].contiguous()
+                    else:
+                        value = source.get_tensor(name)
                 if value.dtype != target.dtype:
                     raise ValueError(f"{name}: expected {target.dtype}, got {value.dtype}")
                 loader = getattr(target, "weight_loader", None)
@@ -274,3 +280,17 @@ def load_weights(
     # Custom loaders already installed their final weights and derived scales.
     # Every required input was checked against the original checkpoint schema.
     model.load_state_dict(state, strict=len(state) == num_checkpoint_weights, assign=True)
+
+
+def load_ep_expert(view, name: str, rank: int, size: int, target: torch.Tensor) -> torch.Tensor:
+    """Reassemble complete BF16 experts before applying any online weight loader."""
+    shape = tuple(view.get_shape())
+    if len(shape) != 4 or shape[0] != size or shape[1] != size * target.shape[0]:
+        raise ValueError(f"{name}: incompatible EP checkpoint {shape}")
+    local = target.shape[0]
+    span = slice(rank * local, (rank + 1) * local)
+    parts = [view[i, span] for i in range(size)]
+    value = torch.cat(parts, dim=2 if name.endswith("linear_fc1.weight") else 1)
+    if value.shape != target.shape:
+        raise ValueError(f"{name}: incompatible expert {value.shape}, expected {target.shape}")
+    return value
