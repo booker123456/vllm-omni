@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 """Ascend kernel and layout adapters for Vidu S3."""
 
+import os
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor
@@ -58,6 +60,18 @@ def groupwise_int8_linear(
 
     m = flat.shape[0]
     n, groups, group_width = grouped_weights.shape
+    if (
+        os.environ.get("VLLM_OMNI_VIDU_S3_TRITON_MATMUL") == "1"
+        and group_width in (64, 128)
+        and flat.is_contiguous()
+        and grouped_weights.is_contiguous()
+        and weight_scale.is_contiguous()
+        and is_a5(flat.device)
+    ):
+        from .vidu_s3_triton import groupwise_int8_linear as triton_linear
+
+        return triton_linear(flat, grouped_weights, weight_scale, min_amax=min_amax)
+
     rows = flat.reshape(m, groups, group_width).float()
     activation_scale = rows.abs().amax(dim=-1).clamp_min(min_amax) * (1.0 / 127.0)
     row_scales = activation_scale.unsqueeze(-1)
@@ -100,6 +114,43 @@ def fused_attention_bnsd(query: Tensor, key: Tensor, value: Tensor) -> Tensor:
     )[0]
 
 
+def fused_rms_norm_fp32(x: Tensor, weight: Tensor | None) -> Tensor | None:
+    """Run the A5 RMSNorm with an FP32 input and output."""
+    if not x.numel() or not 2 <= x.ndim <= 8 or not is_a5(x.device):
+        return None
+
+    import torch_npu
+
+    gamma = x.new_ones((x.shape[-1],)) if weight is None else weight
+    return torch_npu.npu_rms_norm(x, gamma, epsilon=1e-6)[0]
+
+
+def _fused_grouped_rotary(
+    x: Tensor, cosine: Tensor, sine: Tensor, widths: tuple[int, ...], dtype: torch.dtype
+) -> Tensor:
+    """Rotate each channel group in FP32 using the BSND layout."""
+    import torch_npu
+
+    snd = x.ndim == 3
+    values = x.unsqueeze(0) if snd else x.transpose(1, 2)
+    rotated = []
+    phase_widths = tuple(width // 2 for width in widths)
+    groups = values[..., : sum(widths)].split(widths, dim=-1)
+    for group, cos, sin in zip(
+        groups, cosine.split(phase_widths, dim=-1), sine.split(phase_widths, dim=-1), strict=True
+    ):
+        cos = torch.cat((cos, cos), dim=-1)[None, :, None, :].float()
+        sin = torch.cat((sin, sin), dim=-1)[None, :, None, :].float()
+        result = torch_npu.npu_rotary_mul(
+            group.to(dtype=torch.float32, memory_format=torch.contiguous_format), cos, sin
+        )
+        rotated.append(result.to(dtype))
+    if sum(widths) < values.shape[-1]:
+        rotated.append(values[..., sum(widths) :].to(dtype))
+    output = rotated[0] if len(rotated) == 1 else torch.cat(rotated, dim=-1)
+    return output.squeeze(0) if snd else output.transpose(1, 2).contiguous()
+
+
 def apply_grouped_rotary(
     x: Tensor,
     cosine: Tensor,
@@ -111,6 +162,8 @@ def apply_grouped_rotary(
     dtype: torch.dtype,
 ) -> Tensor:
     """Apply split-half rotations with a separate phase table for each channel group."""
+    if not low_precision and widths in ((32,), (128,), (32, 48, 48)) and x.numel() and is_a5(x.device):
+        return _fused_grouped_rotary(x, cosine, sine, widths, dtype)
     if x.ndim == 3:
         cosine, sine = cosine[:, None, :], sine[:, None, :]
     rotated: list[Tensor] = []

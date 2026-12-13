@@ -155,6 +155,16 @@ The refiner defaults to the released INT8 checkpoint. Set
 `model_config.refiner_precision` to `bf16` only with a complete BF16 export
 in `refiner/<task>/bf16/`.
 
+The 950DT path uses FP32 fused RMSNorm and applies fused RoPE independently
+to each supported video or audio channel group. The Editing segment rotation
+keeps its activation-dtype rounding before the addition.
+
+To enable Triton W8A8 projections on 950DT, set
+`VLLM_OMNI_VIDU_S3_TRITON_MATMUL=1` before starting the server. With a BF16
+backbone, this enables Triton for eligible INT8 refiner projections. The
+Triton path requires contiguous inputs, weights and scales with a group
+width of 64 or 128. Other projections use the default implementation.
+
 For Avatar Mini, start the service from the repository root:
 
 ```bash
@@ -162,11 +172,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 vllm serve /path/to/Vidu-S3 --omni \
   --deploy-config vllm_omni/deploy/vidu_s3_mini_realtime.yaml
 ```
 
-For Avatar Pro, use the four-device deploy config and the HCCL AllGather
-mesh algorithm:
+For Avatar Pro, use the four-device deploy config:
 
 ```bash
-ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 HCCL_ALGO=allgather:mesh \
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 \
   vllm serve /path/to/Vidu-S3 --omni \
   --deploy-config vllm_omni/deploy/vidu_s3_pro_realtime.yaml
 ```

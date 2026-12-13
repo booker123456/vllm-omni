@@ -18,7 +18,7 @@ from .kernels.rope import (
     temporal_rotary,
     video_rotary,
 )
-from .layers import GatedMLP, Int8Linear, RMSNorm, TimestepEmbedding, vidu_attention
+from .layers import GatedMLP, Int8Linear, RMSNorm, TimestepEmbedding, fused_rms_norm_fp32, vidu_attention
 from .utils import (
     ViduS3AvatarRefinerRequest,
     ViduS3EditingRefinerRequest,
@@ -249,7 +249,9 @@ class ViduS3DenseRefiner(nn.Module):
 
 def refiner_affine(x, scale, residual=None, *, selector=None):
     values = x.float()
-    normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + 1e-6)
+    normalized = fused_rms_norm_fp32(values)
+    if normalized is None:
+        normalized = values * torch.rsqrt(values.square().mean(-1, keepdim=True) + 1e-6)
     delta = (normalized * (scale if selector is None else scale[selector])).to(x.dtype)
     return delta if residual is None else residual + delta
 

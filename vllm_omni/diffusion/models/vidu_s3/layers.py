@@ -149,6 +149,14 @@ class CaptionEmbedding(nn.Module):
         return self.y_proj(prompt)
 
 
+def fused_rms_norm_fp32(x: Tensor, weight: Tensor | None = None) -> Tensor | None:
+    if x.device.type == "npu":
+        from vllm_omni.platforms.npu.models import vidu_s3
+
+        return vidu_s3.fused_rms_norm_fp32(x, weight)
+    return None
+
+
 class RMSNorm(nn.Module):
     def __init__(self, width: int, *, affine: bool = True, dtype: torch.dtype | None = None):
         super().__init__()
@@ -156,7 +164,11 @@ class RMSNorm(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         weight = self.weight.float() if self.weight is not None else None
-        return F.rms_norm(x.float(), (x.shape[-1],), weight, eps=1e-6).to(x.dtype)
+        fp32 = x.float()
+        normalized = fused_rms_norm_fp32(fp32, weight)
+        if normalized is None:
+            normalized = F.rms_norm(fp32, (x.shape[-1],), weight, eps=1e-6)
+        return normalized.to(x.dtype)
 
 
 class Int8Linear(nn.Module):

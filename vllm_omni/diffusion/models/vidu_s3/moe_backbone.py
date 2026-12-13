@@ -28,6 +28,7 @@ from .layers import (
     TimestepEmbedding,
     ViduS3BackboneBlock,
     W4A8Linear,
+    fused_rms_norm_fp32,
 )
 from .utils import (
     ViduS3AvatarBackboneRequest,
@@ -720,7 +721,10 @@ class RMSNorm(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         fp32 = x.float()
-        normalized = (fp32 * torch.rsqrt(fp32.square().mean(dim=-1, keepdim=True) + 1e-6)).to(x.dtype)
+        normalized = fused_rms_norm_fp32(fp32)
+        if normalized is None:
+            normalized = fp32 * torch.rsqrt(fp32.square().mean(dim=-1, keepdim=True) + 1e-6)
+        normalized = normalized.to(x.dtype)
         return normalized if self.weight is None else normalized * self.weight.to(x.dtype)
 
 

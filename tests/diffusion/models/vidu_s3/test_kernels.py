@@ -130,6 +130,75 @@ def test_vidu_rotary_tables(device: torch.device) -> None:
     torch.testing.assert_close(phases.sin.cpu(), angles.sin(), atol=1e-5, rtol=1e-5)
 
 
+@pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
+def test_vidu_fused_rms_norm_preserves_cast_order(device: torch.device) -> None:
+    from unittest.mock import patch
+
+    import torch_npu
+
+    from vllm_omni.diffusion.models.vidu_s3.dense_refiner import refiner_affine
+    from vllm_omni.diffusion.models.vidu_s3.layers import RMSNorm
+    from vllm_omni.diffusion.models.vidu_s3.moe_backbone import RMSNorm as ProRMSNorm
+    from vllm_omni.platforms.npu.models import vidu_s3
+
+    generator = torch.Generator().manual_seed(19)
+    x = torch.randn(1, 25, 4096, generator=generator, dtype=torch.bfloat16).to(device)
+    scale = torch.rand((4096,), generator=generator, dtype=torch.bfloat16).to(device) + 0.5
+    mini = RMSNorm(4096, dtype=torch.bfloat16).to(device)
+    pro = ProRMSNorm(4096).to(device)
+    with torch.no_grad():
+        mini.weight.copy_(scale)
+        pro.weight.copy_(scale)
+        with patch.object(vidu_s3, "is_a5", return_value=False):
+            reference = (mini(x), pro(x), mini(x.float()), refiner_affine(x, scale, x))
+        with patch.object(torch_npu, "npu_rms_norm", wraps=torch_npu.npu_rms_norm) as op:
+            actual = (mini(x), pro(x), mini(x.float()), refiner_affine(x, scale, x))
+        assert op.call_count == len(reference)
+    for got, expected in zip(actual, reference, strict=True):
+        torch.testing.assert_close(got, expected, atol=2e-6, rtol=0.008 if got.dtype == torch.bfloat16 else 2e-6)
+
+
+@pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
+@pytest.mark.parametrize(
+    ("widths", "snd", "singleton", "low_precision"),
+    [
+        ((32, 48, 48), True, False, False),
+        ((32, 48, 48), False, False, False),
+        ((32,), False, False, False),
+        ((128,), True, True, False),
+        ((128,), True, True, True),
+    ],
+)
+def test_vidu_fused_rope_preserves_channel_groups(
+    device: torch.device,
+    widths: tuple[int, ...],
+    snd: bool,
+    singleton: bool,
+    low_precision: bool,
+) -> None:
+    from unittest.mock import patch
+
+    import torch_npu
+
+    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases, apply_rotary
+    from vllm_omni.platforms.npu.models import vidu_s3
+
+    generator = torch.Generator().manual_seed(27)
+    packed = torch.randn((25, 8, 3, 128), generator=generator, dtype=torch.bfloat16).to(device)
+    x = packed.unbind(-2)[0]
+    if not snd:
+        x = x.transpose(0, 1).unsqueeze(0).float()
+    angle = torch.randn(1 if singleton else 25, sum(widths) // 2, generator=generator).to(device)
+    phases = RotaryPhases(angle.cos(), angle.sin(), widths)
+    with patch.object(vidu_s3, "is_a5", return_value=False):
+        reference = apply_rotary(x, phases, fused=snd, low_precision=low_precision)
+    with patch.object(torch_npu, "npu_rotary_mul", wraps=torch_npu.npu_rotary_mul) as op:
+        actual = apply_rotary(x, phases, fused=snd, low_precision=low_precision)
+    assert op.call_count == (0 if low_precision else len(widths))
+    assert actual.is_contiguous()
+    torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+
+
 def _pro_weights(columns: int, width: int, generator: torch.Generator) -> tuple[torch.Tensor, ...]:
     padded = (width + 127) // 128 * 128
     signed = torch.randint(-7, 8, (columns, padded), generator=generator, dtype=torch.int32)
