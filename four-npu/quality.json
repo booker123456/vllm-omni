@@ -1,0 +1,71 @@
+{
+  "sail1": {
+    "base": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "c621b370f0b086a4e26fbc24a970357ecc60f77ffe0d249154d315b20b3552ec",
+      "sha256": "d3053e04f11b11260f22d26c98daab648c69ec9b67bb4435867ea87abb4e3439",
+      "id": "video_sync-86e149c2fa1bfede"
+    },
+    "vae": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "c621b370f0b086a4e26fbc24a970357ecc60f77ffe0d249154d315b20b3552ec",
+      "sha256": "79271ce61593e2f833110ee41064dcac2e277ddcd7045ef50df3a5206a1d11b2",
+      "id": "video_sync-a6b895484e1fe6a8"
+    },
+    "psnr": 41.867977,
+    "ssim": 0.975513,
+    "pcm_equal": true
+  },
+  "cycle": {
+    "base": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "f061c19924edf3336f2857ee4ddc50ffa72674262049e51578aa7d6d5b4bc461",
+      "sha256": "ee9c832c225a163841419881e2b22d14a70b1b9536a9b6260f82fa4a53862861",
+      "id": "video_sync-922b26c7fd1fb598"
+    },
+    "vae": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "f061c19924edf3336f2857ee4ddc50ffa72674262049e51578aa7d6d5b4bc461",
+      "sha256": "6be8d3bf19b5876573ef80d7200056bc4d016f277d9b3fca077307a7f3e33ed6",
+      "id": "video_sync-b44dda59fa2ec406"
+    },
+    "psnr": 43.165172,
+    "ssim": 0.977323,
+    "pcm_equal": true
+  },
+  "cook": {
+    "base": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "b284f2693d6547657114ae614a1e662980ba1163edb09babcca4ef0a109f6fdc",
+      "sha256": "ce4851f67770f291f8e735166aa86c977f903866e0cb928a324fe659315b6eb9",
+      "id": "video_sync-87f0a0de1a7309d6"
+    },
+    "vae": {
+      "frames": 124,
+      "fps": 24,
+      "audio_rate": 32000,
+      "end_offset_ms": -8.3333,
+      "pcm_sha256": "b284f2693d6547657114ae614a1e662980ba1163edb09babcca4ef0a109f6fdc",
+      "sha256": "cf297de2d18522d4e4756fcdc8e89eae9671564a333d548906ea2426fa83cd7f",
+      "id": "video_sync-b639c8a4dbd4300e"
+    },
+    "psnr": 44.718929,
+    "ssim": 0.983148,
+    "pcm_equal": true
+  }
+}
