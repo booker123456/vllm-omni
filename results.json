@@ -5,6 +5,18 @@
   "inputs": "Vidu S3 official examples",
   "seed": 42,
   "backbone_resolution": "512",
+  "checkpoints": {
+    "repositories": {
+      "GensPI/Vidu-S3": "7c4b7ba85b3d9fad8e88eb46010ab4bd595ecaf6",
+      "google/t5gemma-9b-9b-prefixlm-it": "b72b180286acafe42287e8287684dd49e0a7b846",
+      "Wan-AI/Wan2.2-TI2V-5B": "921dbaf3f1674a56f47e83fb80a34bac8a8f203e",
+      "facebook/wav2vec2-base-960h": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156"
+    },
+    "file_manifest": "checkpoints.tsv",
+    "manifest_sha256": "58e45eef03976f8e497897377073441c8d3b7de2cc21d0bb89f723e7348de890",
+    "integrity_checked_at": "2026-12-08T16:01:16+08:00",
+    "verification": "The four server logs identify the same local snapshot. The original integrity check matched 49 weight files and 34 supporting files to the pinned repositories. On 2026-12-14, repository metadata, snapshot paths, sizes, modification times and the 34 supporting file hashes were checked again. Weight SHA-256 values come from the original check."
+  },
   "outputs": {
     "avatar-mini": {
       "sha256": "8ba84806d29105b2b0cd5df4708e64ba486d8c0b7e488bc3ef4caa3bfa5edbcc",
@@ -20,6 +32,14 @@
         "codec": "aac",
         "sample_rate_hz": 48000,
         "decoded_samples": 75024
+      },
+      "backbone": {
+        "path": "avatar-mini/backbone/quantized",
+        "precision": "INT8"
+      },
+      "refiner": {
+        "path": "refiner/avatar/quantized",
+        "precision": "INT8"
       }
     },
     "avatar-pro": {
@@ -36,6 +56,14 @@
         "codec": "aac",
         "sample_rate_hz": 48000,
         "decoded_samples": 75024
+      },
+      "backbone": {
+        "path": "avatar-pro/backbone/quantized",
+        "precision": "W4A8"
+      },
+      "refiner": {
+        "path": "refiner/avatar/quantized",
+        "precision": "INT8"
       }
     },
     "editing-mini": {
@@ -48,7 +76,15 @@
       "video_duration_seconds": 1.541667,
       "stream_messages": 11,
       "terminal_event": "session.done",
-      "audio": null
+      "audio": null,
+      "backbone": {
+        "path": "editing-mini/backbone/quantized",
+        "precision": "INT8"
+      },
+      "refiner": {
+        "path": "refiner/editing/quantized",
+        "precision": "INT8"
+      }
     },
     "editing-pro": {
       "sha256": "6fd46d7cc43be1fc9bbc06bdd91bb4372b92d0271155dd57e516377d789227ce",
@@ -60,7 +96,15 @@
       "video_duration_seconds": 1.541667,
       "stream_messages": 11,
       "terminal_event": "session.done",
-      "audio": null
+      "audio": null,
+      "backbone": {
+        "path": "editing-pro/backbone/quantized",
+        "precision": "W4A8"
+      },
+      "refiner": {
+        "path": "refiner/editing/quantized",
+        "precision": "INT8"
+      }
     }
   }
 }
