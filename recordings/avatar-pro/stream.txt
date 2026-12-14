@@ -1,0 +1,6 @@
+Sent session.start: {"type": "session.start", "model": "vidu-s3", "prompt": "The person looks toward the camera and speaks naturally with small head movements.", "width": 768, "height": 1376, "fps": 24, "num_frames": 37, "guidance_scale": 1.0, "seed": 42, "extra_params": {"image_path": "avatar_example_image.png", "audio_path": "avatar_example_audio.wav", "backbone_resolution": "512"}}
+[chunk 001] kind=media bytes=1088603 frames=13 generation_chunk=0 active_interactions=[] elapsed=26.32s total_bytes=1088603 total_frames=0 total_elapsed=26.32s
+[chunk 002] kind=media bytes=1209179 frames=12 generation_chunk=1 active_interactions=[] elapsed=15.26s total_bytes=2297782 total_frames=10 total_elapsed=41.58s
+[chunk 003] kind=media bytes=1185183 frames=12 generation_chunk=2 active_interactions=[] elapsed=17.08s total_bytes=3482965 total_frames=23 total_elapsed=58.66s
+[chunk 004] kind=trailer bytes=86064 frames=0 generation_chunk=None active_interactions=[] elapsed=0.01s total_bytes=3569029 total_frames=36 total_elapsed=58.67s
+Session complete: {"type": "session.done", "chunks": 4, "stopped": false}

@@ -1,0 +1,20 @@
+........................................................................ [ 35%]
+...........................................................F.........F.. [ 70%]
+.....sss...sss..s.ss.s.s.ss.s.s.ss..s.s.sssssss.sss..sss.ss              [100%]
+=================================== FAILURES ===================================
+_____________ test_vidu_s3_attention_layers_use_unified_attention ______________
+tests/diffusion/models/vidu_s3/test_pipeline.py:1350: in test_vidu_s3_attention_layers_use_unified_attention
+    assert isinstance(layer._attention, Attention)
+E   AssertionError: assert False
+E    +  where False = isinstance(None, <class 'vllm_omni.diffusion.attention.layer.Attention'>)
+E    +    where None = DenseAttention(\n  (x_qkv): Linear(in_features=64, out_features=192, bias=False)\n  (a_qkv): Linear(in_features=64, out_...: Linear(in_features=64, out_features=64, bias=False)\n  (c_proj): Linear(in_features=64, out_features=64, bias=False)\n)._attention
+___________ test_vidu_s3_fp8_linear_and_sm90_int8_config_validation ____________
+tests/diffusion/models/vidu_s3/test_pipeline.py:2146: in test_vidu_s3_fp8_linear_and_sm90_int8_config_validation
+    ViduS3Pipeline(od_config=od_config)
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:291: in __init__
+    self.checkpoint = ViduS3Checkpoint.from_snapshot(
+E   TypeError: test_vidu_s3_fp8_linear_and_sm90_int8_config_validation.<locals>.<lambda>() got an unexpected keyword argument 'backbone_precision'
+=========================== short test summary info ============================
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_vidu_s3_attention_layers_use_unified_attention
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_vidu_s3_fp8_linear_and_sm90_int8_config_validation
+2 failed, 167 passed, 34 skipped, 9 warnings in 37.39s
