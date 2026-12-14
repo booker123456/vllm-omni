@@ -1,0 +1,66 @@
+{
+  "source_commit": "fc665eab7c8275d2d04c0850aa4c7d709fd939de",
+  "image": "quay.io/ascend/vllm-omni:v0.35.0rc1-a5",
+  "hardware": "Ascend 950DT",
+  "inputs": "Vidu S3 official examples",
+  "seed": 42,
+  "backbone_resolution": "512",
+  "outputs": {
+    "avatar-mini": {
+      "sha256": "8ba84806d29105b2b0cd5df4708e64ba486d8c0b7e488bc3ef4caa3bfa5edbcc",
+      "width": 768,
+      "height": 1376,
+      "frames": 37,
+      "distinct_rgb_frames": 37,
+      "fps": 24,
+      "video_duration_seconds": 1.541667,
+      "stream_messages": 4,
+      "terminal_event": "session.done",
+      "audio": {
+        "codec": "aac",
+        "sample_rate_hz": 48000,
+        "decoded_samples": 75024
+      }
+    },
+    "avatar-pro": {
+      "sha256": "d7711d73c14b33929e776ad2d7f20998bb6e4dd129eaa91f1650b12d88020edf",
+      "width": 768,
+      "height": 1376,
+      "frames": 37,
+      "distinct_rgb_frames": 37,
+      "fps": 24,
+      "video_duration_seconds": 1.541667,
+      "stream_messages": 4,
+      "terminal_event": "session.done",
+      "audio": {
+        "codec": "aac",
+        "sample_rate_hz": 48000,
+        "decoded_samples": 75024
+      }
+    },
+    "editing-mini": {
+      "sha256": "8986f6124c5f9b27b6086b0ae3f7b8cb9edcb7d1a049a41f95d025efe3d388c3",
+      "width": 832,
+      "height": 1248,
+      "frames": 37,
+      "distinct_rgb_frames": 37,
+      "fps": 24,
+      "video_duration_seconds": 1.541667,
+      "stream_messages": 11,
+      "terminal_event": "session.done",
+      "audio": null
+    },
+    "editing-pro": {
+      "sha256": "6fd46d7cc43be1fc9bbc06bdd91bb4372b92d0271155dd57e516377d789227ce",
+      "width": 832,
+      "height": 1248,
+      "frames": 37,
+      "distinct_rgb_frames": 37,
+      "fps": 24,
+      "video_duration_seconds": 1.541667,
+      "stream_messages": 11,
+      "terminal_event": "session.done",
+      "audio": null
+    }
+  }
+}
