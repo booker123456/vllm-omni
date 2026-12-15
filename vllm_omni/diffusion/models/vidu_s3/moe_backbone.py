@@ -69,6 +69,7 @@ class ViduS3MoEBackbone(nn.Module):
         kv_cache_max_frames: int | None = None,
         tp_group: dist.ProcessGroup | None = None,
         moe_parallel_mode: str = "tp",
+        use_mindiesd: bool = False,
     ) -> None:
         super().__init__()
         if task not in ("avatar", "editing"):
@@ -113,10 +114,10 @@ class ViduS3MoEBackbone(nn.Module):
         tp_size = dist.get_world_size(tp_group) if tp_group is not None else 1
         if tp_size not in (1, 4) or heads % tp_size:
             raise ValueError("Pro supports a single device or TP4 with evenly divided attention heads")
-        if moe_parallel_mode == "ep":
+        if use_mindiesd or moe_parallel_mode == "ep":
             if tp_size != 4 or backend != "bf16" or self.device.type != "npu":
-                raise ValueError("Vidu S3 MindIE-SD EP requires TP4 on Ascend with BF16 weights")
-            from vllm_omni.platforms.npu.models.vidu_s3_ep import get_fused_moe
+                raise ValueError("Vidu S3 MindIE-SD FusedMoE requires TP4 on Ascend with BF16 weights")
+            from vllm_omni.platforms.npu.models.vidu_s3_moe import get_fused_moe
 
             get_fused_moe()
         self.tp_group = tp_group = tp_group if tp_size > 1 else None
@@ -169,6 +170,7 @@ class ViduS3MoEBackbone(nn.Module):
                     first=i == 0,
                     last=i == depth - 1,
                     moe_parallel_mode=moe_parallel_mode,
+                    use_mindiesd=use_mindiesd,
                     tp_group=tp_group,
                 )
                 for i in range(depth)
@@ -785,19 +787,21 @@ class MoE(nn.Module):
         *,
         quantized: bool = True,
         parallel_mode: str = "tp",
+        use_mindiesd: bool = False,
     ):
         super().__init__()
         self.tp_group = tp_group
         self.router = Router(hidden, experts, top_k, tp_group)
         self.expert_parallel = parallel_mode == "ep"
+        self.use_mindiesd = use_mindiesd or self.expert_parallel
+        size = dist.get_world_size(tp_group) if tp_group is not None else 1
+        if self.use_mindiesd and (quantized or size != 4):
+            raise ValueError("MindIE-SD FusedMoE requires four ranks and BF16 source weights")
         if self.expert_parallel:
-            if quantized:
-                raise ValueError("MindIE-SD EP requires BF16 source weights")
-            if tp_group is None or dist.get_world_size(tp_group) != 4 or experts % 4:
+            if experts % size:
                 raise ValueError("MindIE-SD EP requires four ranks and evenly divisible experts")
-            experts //= 4
+            experts //= size
         elif tp_group is not None:
-            size = dist.get_world_size(tp_group)
             expert_hidden = _local_ffn_width(expert_hidden, size, quantized)
         self.experts = GroupedMLP(experts, hidden, expert_hidden, quantized=quantized)
         if self.expert_parallel:
@@ -808,10 +812,10 @@ class MoE(nn.Module):
             self.experts.linear_fc2.tp_partition = "row"
 
     def run_experts(self, x: Tensor, weights: Tensor, indices: Tensor) -> Tensor:
-        if self.expert_parallel:
-            from vllm_omni.platforms.npu.models.vidu_s3_ep import run_ep_moe
+        if self.use_mindiesd:
+            from vllm_omni.platforms.npu.models.vidu_s3_moe import run_fused_moe
 
-            return run_ep_moe(self, x, weights, indices)
+            return run_fused_moe(self, x, weights, indices)
         routing = dispatch(indices, self.router.gate.out_features)
         values = self.experts(x, routing)
         output = values.new_empty((x.shape[0], values.shape[1]))
@@ -1202,6 +1206,7 @@ class MoEBlock(ViduS3BackboneBlock):
         tp_group=None,
         quantized: bool = True,
         moe_parallel_mode: str = "tp",
+        use_mindiesd: bool = False,
     ):
         super().__init__()
         self.last = last
@@ -1231,6 +1236,7 @@ class MoEBlock(ViduS3BackboneBlock):
                 tp_group,
                 quantized=quantized,
                 parallel_mode=moe_parallel_mode,
+                use_mindiesd=use_mindiesd,
             )
         self.c_mlp = None if last else MLP(hidden, condition_ffn, tp_group, quantized=quantized)
         self.a_adamod = AdaLN(hidden, dtype=torch.bfloat16) if avatar else None

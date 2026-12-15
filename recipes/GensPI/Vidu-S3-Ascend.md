@@ -194,25 +194,29 @@ The refiner defaults to the released INT8 checkpoint. Set
 `model_config.refiner_precision` to `bf16` only with a complete BF16 export
 in `refiner/<task>/bf16/`.
 
-### MindIE-SD expert parallelism for Pro
+### MindIE-SD FusedMoE for Pro
 
 Avatar Pro and Editing Pro keep TP4 for attention and the text encoder.
-The default expert layout is TP. To distribute complete experts over the
-same four Ascend ranks, install [MindIE-SD with non-gated GELU support](https://gitcode.com/Ascend/MindIE-SD/merge_requests/1108)
-and set these fields on the Pro stage, keeping the other model settings:
+The default TP expert backend is native and does not require MindIE-SD.
+To use [MindIE-SD with non-gated GELU support](https://gitcode.com/Ascend/MindIE-SD/merge_requests/1108)
+on four Ascend devices, install it and update the Pro stage as follows:
 
 ```yaml
 tensor_parallel_size: 4
 model_config:
   model_variant: avatar-pro
-  moe_parallel_mode: ep
+  moe_parallel_mode: tp
+  moe_backend: mindiesd
   backbone_precision: bf16
 ```
 
-Use `editing-pro` for Editing. EP selects BF16 source weights by default
-and rejects W4A8. Each rank loads its quarter of the experts, joining
-the four FFN shards per expert. MindIE-SD uses Vidu's top-k scores and
-non-gated GELU. Vidu performs the output reduction once.
+Use `editing-pro` for Editing. TP keeps all experts on each rank and splits
+their intermediate width four ways. For EP, change `moe_parallel_mode` to
+`ep`. EP always uses MindIE-SD, even when `moe_backend` is omitted. Each
+rank loads one quarter of the experts and joins their four FFN shards.
+
+Both MindIE-SD modes select BF16 source weights by default and reject W4A8.
+They reuse Vidu's top-k scores and perform the output reduction once.
 
 ### Realtime serving
 
