@@ -1,0 +1,58 @@
+{
+  "npu_ms": [
+    515.3311,
+    136.1828,
+    136.1267,
+    136.1309
+  ],
+  "injected_encode_ms": [
+    15636.6695
+  ],
+  "cpu_ms": [
+    15722.2887,
+    16033.4717,
+    15993.1273,
+    15843.7629
+  ],
+  "threads": 4,
+  "shape": [
+    1,
+    64,
+    508
+  ],
+  "hf32_initial": true,
+  "hf32_restored": true,
+  "finite": true,
+  "load_attempts": [
+    "npu",
+    "cpu"
+  ],
+  "encoder_input_devices": [
+    "npu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu",
+    "cpu"
+  ],
+  "encode_retry_equal_to_cpu": true,
+  "max_abs": 0.0002867579460144043,
+  "relative_l2": 1.3743183628514355e-05,
+  "cosine": 0.999999999905847
+}

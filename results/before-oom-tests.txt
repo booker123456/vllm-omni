@@ -1,0 +1,41 @@
+F..F.F.                                                                  [100%]
+=================================== FAILURES ===================================
+________________ test_avatar_dac_load_retries_only_a5_oom[oom] _________________
+tests/diffusion/models/vidu_s3/test_pipeline.py:2500: in test_avatar_dac_load_retries_only_a5_oom
+    pipeline.ensure_loaded()
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:527: in ensure_loaded
+    self.audio_vae = DacAudioVAE(self.model_root / "audio_vae", device=self._avatar_dac_device())
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/diffusion/models/vidu_s3/test_pipeline.py:2491: in load
+    raise torch.OutOfMemoryError("DAC weights")
+E   torch.OutOfMemoryError: DAC weights
+_______________ test_avatar_dac_encode_retries_only_a5_oom[oom] ________________
+tests/diffusion/models/vidu_s3/test_pipeline.py:2538: in test_avatar_dac_encode_retries_only_a5_oom
+    assert pipeline._encode_avatar_audio(wave, 0.5) is wave
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:845: in _encode_avatar_audio
+    return encode()
+           ^^^^^^^^
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:840: in encode
+    return build_avatar_audio(wave, duration, self.audio_vae, self.speech_encoder, device=self.device).cpu()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/diffusion/models/vidu_s3/test_pipeline.py:2522: in encode
+    raise RuntimeError("NPU out of memory")
+E   RuntimeError: NPU out of memory
+______________ test_avatar_dac_encode_retries_only_a5_oom[retry] _______________
+tests/diffusion/models/vidu_s3/test_pipeline.py:2536: in test_avatar_dac_encode_retries_only_a5_oom
+    pipeline._encode_avatar_audio(wave, 0.5)
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:845: in _encode_avatar_audio
+    return encode()
+           ^^^^^^^^
+vllm_omni/diffusion/models/vidu_s3/pipeline_vidu_s3.py:840: in encode
+    return build_avatar_audio(wave, duration, self.audio_vae, self.speech_encoder, device=self.device).cpu()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/diffusion/models/vidu_s3/test_pipeline.py:2522: in encode
+    raise RuntimeError("NPU out of memory")
+E   RuntimeError: NPU out of memory
+=========================== short test summary info ============================
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_avatar_dac_load_retries_only_a5_oom[oom]
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_avatar_dac_encode_retries_only_a5_oom[oom]
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_avatar_dac_encode_retries_only_a5_oom[retry]
+3 failed, 4 passed, 178 deselected, 4 warnings in 24.19s

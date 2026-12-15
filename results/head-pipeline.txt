@@ -1,0 +1,13 @@
+........................................................................ [ 38%]
+..................................F..................................... [ 77%]
+.........................................                                [100%]
+=================================== FAILURES ===================================
+_____________ test_vidu_s3_attention_layers_use_unified_attention ______________
+tests/diffusion/models/vidu_s3/test_pipeline.py:1350: in test_vidu_s3_attention_layers_use_unified_attention
+    assert isinstance(layer._attention, Attention)
+E   AssertionError: assert False
+E    +  where False = isinstance(None, <class 'vllm_omni.diffusion.attention.layer.Attention'>)
+E    +    where None = DenseAttention(\n  (x_qkv): Linear(in_features=64, out_features=192, bias=False)\n  (a_qkv): Linear(in_features=64, out_...: Linear(in_features=64, out_features=64, bias=False)\n  (c_proj): Linear(in_features=64, out_features=64, bias=False)\n)._attention
+=========================== short test summary info ============================
+FAILED tests/diffusion/models/vidu_s3/test_pipeline.py::test_vidu_s3_attention_layers_use_unified_attention
+1 failed, 184 passed, 8 warnings in 22.81s
