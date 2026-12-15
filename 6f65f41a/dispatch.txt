@@ -1,0 +1,16 @@
+[base]
+Fused log entries: 0
+Fallback log entries: 0
+
+[vae]
+Fused log entries: 1
+Fallback log entries: 0
+(DiffusionWorker_SP0) INFO 12-15 03:33:23 [quantmm_swiglu.py:117] Using Ascend A5 quantized matmul with SwiGLU and activation requantization.
+
+[fallback]
+Fused log entries: 0
+Fallback log entries: 4
+(DiffusionWorker_SP1) WARNING 12-15 03:38:23 [quantmm_swiglu.py:56] Ascend quantmm SwiGLU is unavailable. Falling back to the original MLP: legacy_quantmm() got an unexpected keyword argument 'activation_type'
+(DiffusionWorker_SP2) WARNING 12-15 03:38:23 [quantmm_swiglu.py:56] Ascend quantmm SwiGLU is unavailable. Falling back to the original MLP: legacy_quantmm() got an unexpected keyword argument 'activation_type'
+(DiffusionWorker_SP3) WARNING 12-15 03:38:23 [quantmm_swiglu.py:56] Ascend quantmm SwiGLU is unavailable. Falling back to the original MLP: legacy_quantmm() got an unexpected keyword argument 'activation_type'
+(DiffusionWorker_SP0) WARNING 12-15 03:38:23 [quantmm_swiglu.py:56] Ascend quantmm SwiGLU is unavailable. Falling back to the original MLP: legacy_quantmm() got an unexpected keyword argument 'activation_type'
