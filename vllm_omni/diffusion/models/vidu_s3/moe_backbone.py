@@ -15,6 +15,7 @@ import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from vllm_omni.diffusion import envs
 from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSegmentedKVState
 from vllm_omni.platforms import current_omni_platform
@@ -999,6 +1000,12 @@ class MoEAttention(nn.Module):
             )
         )
         linear = W4A8Linear if quantized else nn.Linear
+        self._fuse_projections = ""
+        if avatar and size == 4 and not quantized and current_omni_platform.is_npu():
+            from vllm_omni.platforms.npu import is_a5
+
+            if is_a5():
+                self._fuse_projections = envs.VLLM_OMNI_NPU_FUSED_COMM_LINEAR
         self.x_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
         self.x_proj = linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
         self.c_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
@@ -1042,6 +1049,33 @@ class MoEAttention(nn.Module):
             return out.transpose(1, 2)
         return self._attention(q, k, v)
 
+    def _gather_qkv(self, x: Tensor, projection: nn.Module, counts: tuple[int, ...]) -> Tensor:
+        if self.tp_group is not None:
+            from vllm_omni.platforms.npu.layers.fused_comm_linear import try_all_gather_linear
+
+            result = try_all_gather_linear(x, projection, counts, self.tp_group)
+            if result is not None:
+                return result
+        return projection(gather_sequence(x, counts, self.tp_group))
+
+    def _video_out(self, x: Tensor, counts: tuple[int, ...]) -> Tensor:
+        if self._fuse_projections and self.tp_group is not None:
+            from vllm_omni.platforms.npu.layers.fused_comm_linear import try_all_to_all_linear
+
+            result = try_all_to_all_linear(x.flatten(1), self.x_proj, counts, self.tp_group)
+            if result is not None:
+                return result
+        return self.x_proj(heads_to_sequence(x, counts, self.tp_group).flatten(1))
+
+    def _audio_out(self, x: Tensor, counts: tuple[int, ...]) -> Tensor:
+        if self._fuse_projections == "all" and self.tp_group is not None:
+            from vllm_omni.platforms.npu.layers.fused_comm_linear import try_linear_reduce_scatter
+
+            result = try_linear_reduce_scatter(x, self.a_proj, counts, self.tp_group)
+            if result is not None:
+                return result
+        return reduce_scatter_sequence(self.a_proj(x), counts, self.tp_group)
+
     def avatar(
         self,
         video,
@@ -1059,15 +1093,21 @@ class MoEAttention(nn.Module):
         shape = (self.heads, 3, self.head_dim)
         video_counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
         audio_counts = sequence_counts(pos.audio.cos.shape[0], self.tp_group)
-        video = gather_sequence(video, video_counts, self.tp_group)
-        audio = gather_sequence(audio, audio_counts, self.tp_group)
+        if not self._fuse_projections:
+            video = gather_sequence(video, video_counts, self.tp_group)
+            audio = gather_sequence(audio, audio_counts, self.tp_group)
         if caption_kv is None:
             caption_counts = sequence_counts(pos.caption_tokens, self.tp_group)
             caption = gather_sequence(caption, caption_counts, self.tp_group)
-        qkv = self.x_qkv(video)
+        if self._fuse_projections:
+            qkv = self._gather_qkv(video, self.x_qkv, video_counts)
+        else:
+            qkv = self.x_qkv(video)
         q, raw_k, v = (x.contiguous() for x in qkv.unflatten(-1, shape).unbind(-2))
         del qkv
-        aq, raw_ak, av = (x.contiguous() for x in self.a_qkv(audio).unflatten(-1, shape).unbind(-2))
+        aqkv = self._gather_qkv(audio, self.a_qkv, audio_counts) if self._fuse_projections else self.a_qkv(audio)
+        aq, raw_ak, av = (x.contiguous() for x in aqkv.unflatten(-1, shape).unbind(-2))
+        del aqkv
         if caption_kv is None:
             cq, ck, cv = (x.contiguous() for x in self.c_qkv(caption).unflatten(-1, shape).unbind(-2))
             cq, ck = self.c_q_layernorm(cq), self.c_k_layernorm(ck)
@@ -1141,9 +1181,9 @@ class MoEAttention(nn.Module):
         audio_keys.extend((ak, ck))
         audio_values.extend((av, cv))
         out = self.attend(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None])
-        video_out = self.x_proj(heads_to_sequence(out[0], video_counts, self.tp_group).flatten(1))
+        video_out = self._video_out(out[0], video_counts)
         out = self.attend(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None])
-        audio_out = reduce_scatter_sequence(self.a_proj(out[0].flatten(1)), audio_counts, self.tp_group)
+        audio_out = self._audio_out(out[0].flatten(1), audio_counts)
         caption_out = None
         if self.c_proj is not None and caption_kv is None:
             out = self.attend(cq[None], ck[None], cv[None])
