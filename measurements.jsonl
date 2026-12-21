@@ -1,0 +1,52 @@
+{"case": "fused", "vllm": "0.35.0+empty", "torch": "2.13.0+cpu", "torch_npu": "2.13.0.post1", "hardware": "Ascend950DT_9572"}
+{"loaded": ["experts.linear_fc1.weight", "experts.linear_fc2.weight", "router.expert_bias", "router.gate.weight", "router.proj.weight"], "config_sha256": "61eb6232fc53d578a0787b77df6532508fddbd06ca231ed0746197a77d640d6e"}
+{"activation": "gelu", "mindie_source": "4d0001bddeead0228a188c86e5db9e8a4c8f2586862e8c45c83f296b47495de1"}
+{"tokens": 4128, "input_sha": "541f918019ae53fb1128440ad611ca054140b1d4328cf9d3e4f802a5f9f30ac0", "routes_sha": "fc8938997a37882e5f239f07bfb2cb3ec35846b4af38f371b7a26eb7e2f59448", "scores_sha": "b842ee14db2784bdd343f5d786ff0e12b4ac6253f582608df4feb752d94074b5", "unique": 181, "min": 0.03425654023885727, "max": 0.41480252146720886}
+{"tokens": 4128, "mode": "bf16", "sha": "ee05cae3da2c0566e418465498a7ff19040cd849c42d20fdcc12581938e443d7"}
+{"tokens": 4128, "mode": "bf16_sd", "sha": "35d8ecca8878522da7e546d2cc9f0e435b5b413da29d39040c400b43006ae338"}
+{"tokens": 4128, "mode": "bf16_ep", "sha": "5e21c10f7a614131febee105089e9afdf1504fa2f2ae3b123ec1aa6371954463"}
+{"tokens": 4128, "mode": "mx", "sha": "4a9b70eee819559d10ad6ea6f5d4a52b1e8d89bc4f5ee7557e4951e996cfee73"}
+{"tokens": 4128, "mode": "mx_sd", "sha": "f63320f8fd013aff25a9c1cc1cb2d18b335f29f750443c4852de177d190692bf"}
+{"tokens": 4128, "mode": "mx_ep", "sha": "0dc72b19cba8be517c8b4de90458a574904ea082bee23f4f20235e750e61e632"}
+{"tokens": 4128, "reference": "bf16", "candidate": "mx", "bit_differences": 16008582, "total": 16908288, "max_abs": 1.75, "rel_l2": 0.034154534339904785, "cos": 0.9995540100051111}
+{"tokens": 4128, "reference": "bf16", "candidate": "bf16_sd", "bit_differences": 5205855, "total": 16908288, "max_abs": 0.125, "rel_l2": 0.002057919977232814, "cos": 0.9999978951799839}
+{"tokens": 4128, "reference": "mx", "candidate": "mx_sd", "bit_differences": 14453251, "total": 16908288, "max_abs": 0.375, "rel_l2": 0.013793837279081345, "cos": 0.9999073331310185}
+{"tokens": 4128, "reference": "bf16", "candidate": "bf16_ep", "bit_differences": 8945571, "total": 16908288, "max_abs": 0.125, "rel_l2": 0.0035966758150607347, "cos": 0.9999935391817961}
+{"tokens": 4128, "reference": "mx", "candidate": "mx_ep", "bit_differences": 14571930, "total": 16908288, "max_abs": 0.375, "rel_l2": 0.01382602658122778, "cos": 0.9999068702287599}
+{"tokens": 4128, "reference": "bf16_sd", "candidate": "bf16_ep", "bit_differences": 8374030, "total": 16908288, "max_abs": 0.125, "rel_l2": 0.00345537974499166, "cos": 0.9999940301019479}
+{"tokens": 4128, "reference": "mx_sd", "candidate": "mx_ep", "bit_differences": 7286861, "total": 16908288, "max_abs": 0.125, "rel_l2": 0.00324188731610775, "cos": 0.99999474806342}
+{"tokens": 4128, "mode": "bf16", "stable": true, "times_ms": [4.4126, 4.34448, 4.34955, 4.34965, 4.34508, 4.34249, 4.34576, 4.34304, 4.34515, 4.34475, 4.34643, 4.34286], "median_ms": 4.345115}
+{"tokens": 4128, "mode": "bf16", "prior_sha": "ee05cae3da2c0566e418465498a7ff19040cd849c42d20fdcc12581938e443d7", "vs_prior_bits": 0}
+{"tokens": 4128, "mode": "bf16_sd", "stable": true, "times_ms": [2.75938, 2.75091, 2.75005, 2.7536, 2.75218, 2.74977, 2.75287, 2.75204, 2.75043, 2.75202, 2.75048, 2.7512], "median_ms": 2.75161}
+{"tokens": 4128, "mode": "bf16_sd", "prior_sha": "35d8ecca8878522da7e546d2cc9f0e435b5b413da29d39040c400b43006ae338", "vs_prior_bits": 0}
+{"tokens": 4128, "mode": "bf16_ep", "stable": true, "times_ms": [3.51874, 3.52674, 3.52045, 3.5183, 3.5225, 3.52239, 3.52009, 3.52189, 3.52236, 3.52123, 3.52091, 3.52024], "median_ms": 3.52107}
+{"tokens": 4128, "mode": "mx", "stable": true, "times_ms": [3.93343, 3.93671, 3.93255, 3.93119, 3.9333, 3.92955, 3.93512, 3.93044, 3.93309, 3.93287, 3.9369, 3.92968], "median_ms": 3.9329799999999997}
+{"tokens": 4128, "mode": "mx", "prior_sha": "4a9b70eee819559d10ad6ea6f5d4a52b1e8d89bc4f5ee7557e4951e996cfee73", "vs_prior_bits": 0}
+{"tokens": 4128, "mode": "mx_sd", "stable": false, "times_ms": [2.18952, 2.1885, 2.18967, 2.19188, 2.19268, 2.18973, 2.18936, 2.18764, 2.19025, 2.19416, 2.19099, 2.19298], "median_ms": 2.18999}
+{"tokens": 4128, "mode": "mx_sd", "prior_sha": "c9bf87f13f783fcb90f1219401cf329bd2152cd11252aaee47b7911af66506ef", "vs_prior_bits": 1}
+{"tokens": 4128, "mode": "mx_ep", "stable": true, "times_ms": [2.61999, 2.62085, 2.61855, 2.61889, 2.61976, 2.63307, 2.61728, 2.62418, 2.61817, 2.61721, 2.61833, 2.62242], "median_ms": 2.619325}
+{"tokens": 16512, "input_sha": "62663b4877eb622f0d7d9f6e461549512f7ba6798f45e1ae3590f1d8e657f2d2", "routes_sha": "9b045a33a944910b4cdf0c0aea95d09f2fecf1b6ef29528303a3e5d4357c76c6", "scores_sha": "8d6f1a0db3c13f223caa01d214ab082e8762d627dbf20ab3f092f3244e8b8044", "unique": 227, "min": 0.029808614403009415, "max": 0.4610918164253235}
+{"tokens": 16512, "mode": "bf16", "sha": "d14737809fafc16c16d1d1d8275c9b0698a16d1cb9f41e1385d722a2f128a922"}
+{"tokens": 16512, "mode": "bf16_sd", "sha": "32024c40043bc1a114ede7de65bd187893cda2423bccec437f324ac39d11422c"}
+{"tokens": 16512, "mode": "bf16_ep", "sha": "e2317fe3d73aa8024c758d4411dc4284ba4045fc7bc206e3d7254766421981cc"}
+{"tokens": 16512, "mode": "mx", "sha": "915b57cc708ba14723f3e7a3de22532c7d40d0c29795e009a69e6324402a992e"}
+{"tokens": 16512, "mode": "mx_sd", "sha": "f826226e1d6211d20395a14e4392f1c8dfccff09f6966a037e357edc8200a76f"}
+{"tokens": 16512, "mode": "mx_ep", "sha": "4ce34d9050859f4649a3d90c48d989d58d558397539391cdb150101929be65ff"}
+{"tokens": 16512, "reference": "bf16", "candidate": "mx", "bit_differences": 64035243, "total": 67633152, "max_abs": 1.75, "rel_l2": 0.03391585126519203, "cos": 0.9995606217417021}
+{"tokens": 16512, "reference": "bf16", "candidate": "bf16_sd", "bit_differences": 20734097, "total": 67633152, "max_abs": 0.125, "rel_l2": 0.002083581406623125, "cos": 0.9999978588570522}
+{"tokens": 16512, "reference": "mx", "candidate": "mx_sd", "bit_differences": 57824177, "total": 67633152, "max_abs": 0.5625, "rel_l2": 0.013912667520344257, "cos": 0.9999056464373437}
+{"tokens": 16512, "reference": "bf16", "candidate": "bf16_ep", "bit_differences": 35766818, "total": 67633152, "max_abs": 0.25, "rel_l2": 0.003585733473300934, "cos": 0.999993579785082}
+{"tokens": 16512, "reference": "mx", "candidate": "mx_ep", "bit_differences": 58301835, "total": 67633152, "max_abs": 0.625, "rel_l2": 0.013942430727183819, "cos": 0.9999052525091331}
+{"tokens": 16512, "reference": "bf16_sd", "candidate": "bf16_ep", "bit_differences": 33509617, "total": 67633152, "max_abs": 0.25, "rel_l2": 0.0034545508679002523, "cos": 0.999994043113694}
+{"tokens": 16512, "reference": "mx_sd", "candidate": "mx_ep", "bit_differences": 29174953, "total": 67633152, "max_abs": 0.125, "rel_l2": 0.0032633142545819283, "cos": 0.9999947051150073}
+{"tokens": 16512, "mode": "bf16", "stable": true, "times_ms": [16.01095, 15.9273, 15.97072, 15.93347, 15.93488, 15.92631, 15.93319, 15.92785, 15.95789, 15.92992, 15.94408, 15.92555], "median_ms": 15.93333}
+{"tokens": 16512, "mode": "bf16", "prior_sha": "d14737809fafc16c16d1d1d8275c9b0698a16d1cb9f41e1385d722a2f128a922", "vs_prior_bits": 0}
+{"tokens": 16512, "mode": "bf16_sd", "stable": true, "times_ms": [8.67696, 8.66128, 8.68006, 8.67459, 8.65451, 8.65672, 8.65886, 8.65939, 8.72736, 8.66088, 8.68709, 8.83623], "median_ms": 8.667935}
+{"tokens": 16512, "mode": "bf16_sd", "prior_sha": "32024c40043bc1a114ede7de65bd187893cda2423bccec437f324ac39d11422c", "vs_prior_bits": 0}
+{"tokens": 16512, "mode": "bf16_ep", "stable": true, "times_ms": [12.10522, 12.11025, 12.10487, 12.11917, 12.10503, 12.10499, 12.10655, 12.10879, 12.11656, 12.10384, 12.10534, 12.11025], "median_ms": 12.105945}
+{"tokens": 16512, "mode": "mx", "stable": true, "times_ms": [14.98132, 14.98004, 14.97595, 14.9829, 14.97153, 14.97826, 14.99339, 14.98414, 14.97959, 14.97464, 14.98377, 14.97661], "median_ms": 14.979815}
+{"tokens": 16512, "mode": "mx", "prior_sha": "915b57cc708ba14723f3e7a3de22532c7d40d0c29795e009a69e6324402a992e", "vs_prior_bits": 0}
+{"tokens": 16512, "mode": "mx_sd", "stable": true, "times_ms": [7.51233, 7.48707, 7.49612, 7.53434, 7.50107, 7.49098, 7.51308, 7.5246, 7.48773, 7.48433, 7.51925, 7.49813], "median_ms": 7.4996}
+{"tokens": 16512, "mode": "mx_sd", "prior_sha": "f826226e1d6211d20395a14e4392f1c8dfccff09f6966a037e357edc8200a76f", "vs_prior_bits": 0}
+{"tokens": 16512, "mode": "mx_ep", "stable": true, "times_ms": [9.01234, 9.03303, 9.03855, 9.07321, 9.04153, 9.01762, 9.02993, 9.05884, 9.01511, 9.00974, 9.01758, 9.02705], "median_ms": 9.02849}
+{"done": "fused"}
