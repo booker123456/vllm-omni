@@ -61,3 +61,16 @@ Input SHA-256 values
 On the first MXFP8 EP4 attempt, rank 1 ran out of NPU memory at `moe_backbone.py:212` while moving the backbone to the device. The 32 MiB allocation failed with 5.43 MiB free out of 91.75 GiB and 32.49 GiB reserved in PyTorch. No video was produced by this attempt. The cause is unconfirmed.
 
 The BF16 video decodes at 24 FPS for 1.542 s (37 frames). The audio decodes to 75,024 samples and has a nonzero peak. The track timestamps both start at zero. Audio ends at 1.563 s, 21.3 ms after the video, within one frame interval. This timing check does not evaluate lip sync.
+
+[Online MXFP8 EP4 output](mx_ep.mp4) and [session trace excerpts](mx_ep_trace.txt) are from a successful retry after reacquiring four devices with the same head, deployment YAML and runtime. Reproduction of the initial memory failure is unresolved. Both generated MP4 files are unmodified client outputs.
+
+### Paired video check
+
+On macOS with Swift and AVFoundation, run these commands from the evidence directory.
+
+```bash
+swiftc -O compare.swift -o compare
+./compare bf16_ep.mp4 mx_ep.mp4
+```
+
+[video_metrics.csv](video_metrics.csv) uses frame-aligned full-range 8-bit luma decoded from both MP4s. PSNR uses the pooled mean squared error and a peak of 255. SSIM averages nonoverlapping 8 × 8 windows with population moments, K1 = 0.01 and K2 = 0.03. Codec and decoder effects are included. This is one pair of video outputs without a native TP4 video baseline. These statistics do not establish perceptual equivalence.

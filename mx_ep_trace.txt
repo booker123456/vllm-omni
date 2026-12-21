@@ -1,0 +1,12 @@
+MXFP8 EP4 server ready after 100.015826 s on retry
+Client process wall time 24.341074 s
+Per-component quantization: {'transformer': 'mxfp8'}
+Video session started: request_id=video_stream-3f7757ae2b0d4dc29fba852c97fd0c2f format=m4s
+[chunk 001] kind=media bytes=1086381 frames=13 generation_chunk=0 active_interactions=[] elapsed=13.70s total_bytes=1086381 total_frames=0 total_elapsed=13.70s
+[chunk 002] kind=media bytes=1089353 frames=12 generation_chunk=1 active_interactions=[] elapsed=5.09s total_bytes=2175734 total_frames=10 total_elapsed=18.79s
+[chunk 003] kind=media bytes=1040333 frames=12 generation_chunk=2 active_interactions=[] elapsed=5.22s total_bytes=3216067 total_frames=23 total_elapsed=24.01s
+[chunk 004] kind=trailer bytes=72218 frames=0 generation_chunk=None active_interactions=[] elapsed=0.01s total_bytes=3288285 total_frames=36 total_elapsed=24.02s
+Session complete: {"type": "session.done", "request_id": "video_stream-3f7757ae2b0d4dc29fba852c97fd0c2f", "chunks": 4, "stopped": false}
+[decode] total_frames=37 status=complete total_elapsed=24.02s
+Server-side MP4 decoded with PyAV
+{"shape": [1376, 768, 3], "count": 37, "min_std": 58.206188625692214, "min_mean": 128.42576074723434, "max_mean": 132.05569781320656, "black": 0, "sha256_rgb": "43e8e75527296d65fa947887bded33b135334848fd663984b22487b4daff5053"}
