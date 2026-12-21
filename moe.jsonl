@@ -1,0 +1,15 @@
+{"case": "mx", "vllm": "0.35.0+empty", "torch": "2.13.0+cpu", "torch_npu": "2.13.0.post1", "hardware": "Ascend950DT_9572"}
+{"loaded": ["experts.linear_fc1.weight", "experts.linear_fc2.weight", "router.expert_bias", "router.gate.weight", "router.proj.weight"], "config_sha256": "61eb6232fc53d578a0787b77df6532508fddbd06ca231ed0746197a77d640d6e"}
+{"tokens": 4128, "input_sha": "541f918019ae53fb1128440ad611ca054140b1d4328cf9d3e4f802a5f9f30ac0", "routes_sha": "fc8938997a37882e5f239f07bfb2cb3ec35846b4af38f371b7a26eb7e2f59448", "scores_sha": "b842ee14db2784bdd343f5d786ff0e12b4ac6253f582608df4feb752d94074b5", "unique": 181, "min": 0.03425654023885727, "max": 0.41480252146720886}
+{"tokens": 4128, "mode": "bf16", "sha": "ee05cae3da2c0566e418465498a7ff19040cd849c42d20fdcc12581938e443d7"}
+{"tokens": 4128, "mode": "mx", "sha": "4a9b70eee819559d10ad6ea6f5d4a52b1e8d89bc4f5ee7557e4951e996cfee73"}
+{"tokens": 4128, "reference": "bf16", "candidate": "mx", "bit_differences": 16008582, "total": 16908288, "max_abs": 1.75, "rel_l2": 0.034154534339904785, "cos": 0.9995540100051111}
+{"tokens": 4128, "mode": "bf16", "stable": true, "times_ms": [4.40116, 4.3425, 4.34391, 4.34246, 4.34194, 4.33973, 4.34149, 4.34328, 4.36356, 4.3451, 4.3414, 4.34335], "median_ms": 4.342890000000001}
+{"tokens": 4128, "mode": "mx", "stable": true, "times_ms": [3.93423, 3.92851, 3.92862, 3.9299, 3.93089, 3.9313, 3.93405, 3.93289, 3.92982, 3.93064, 3.92834, 3.92844], "median_ms": 3.93027}
+{"tokens": 16512, "input_sha": "62663b4877eb622f0d7d9f6e461549512f7ba6798f45e1ae3590f1d8e657f2d2", "routes_sha": "9b045a33a944910b4cdf0c0aea95d09f2fecf1b6ef29528303a3e5d4357c76c6", "scores_sha": "8d6f1a0db3c13f223caa01d214ab082e8762d627dbf20ab3f092f3244e8b8044", "unique": 227, "min": 0.029808614403009415, "max": 0.4610918164253235}
+{"tokens": 16512, "mode": "bf16", "sha": "d14737809fafc16c16d1d1d8275c9b0698a16d1cb9f41e1385d722a2f128a922"}
+{"tokens": 16512, "mode": "mx", "sha": "915b57cc708ba14723f3e7a3de22532c7d40d0c29795e009a69e6324402a992e"}
+{"tokens": 16512, "reference": "bf16", "candidate": "mx", "bit_differences": 64035243, "total": 67633152, "max_abs": 1.75, "rel_l2": 0.03391585126519203, "cos": 0.9995606217417021}
+{"tokens": 16512, "mode": "bf16", "stable": true, "times_ms": [16.02565, 16.00941, 16.00634, 16.19237, 16.02371, 16.01631, 16.02376, 16.00236, 16.0096, 16.00587, 16.00847, 16.00873], "median_ms": 16.009504999999997}
+{"tokens": 16512, "mode": "mx", "stable": true, "times_ms": [15.05402, 15.05211, 15.04364, 15.0591, 15.09169, 15.08488, 15.10579, 15.1024, 15.06235, 15.04473, 15.05212, 15.0595], "median_ms": 15.0593}
+{"done": "mx"}

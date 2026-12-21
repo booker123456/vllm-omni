@@ -1,0 +1,15 @@
+{"case": "quant_order", "vllm": "0.35.0+empty", "torch": "2.13.0+cpu", "torch_npu": "2.13.0.post1", "hardware": "Ascend950DT_9572"}
+{"loaded": ["experts.linear_fc1.weight", "experts.linear_fc2.weight", "router.expert_bias", "router.gate.weight", "router.proj.weight"], "config_sha256": "61eb6232fc53d578a0787b77df6532508fddbd06ca231ed0746197a77d640d6e"}
+{"tokens": 4128, "input_sha": "541f918019ae53fb1128440ad611ca054140b1d4328cf9d3e4f802a5f9f30ac0", "routes_sha": "fc8938997a37882e5f239f07bfb2cb3ec35846b4af38f371b7a26eb7e2f59448", "scores_sha": "b842ee14db2784bdd343f5d786ff0e12b4ac6253f582608df4feb752d94074b5", "unique": 181, "min": 0.03425654023885727, "max": 0.41480252146720886}
+{"tokens": 4128, "mode": "baseline", "sha": "4a9b70eee819559d10ad6ea6f5d4a52b1e8d89bc4f5ee7557e4951e996cfee73"}
+{"tokens": 4128, "mode": "before_gather", "sha": "4a9b70eee819559d10ad6ea6f5d4a52b1e8d89bc4f5ee7557e4951e996cfee73"}
+{"tokens": 4128, "reference": "baseline", "candidate": "before_gather", "bit_differences": 0, "total": 16908288, "max_abs": 0.0, "rel_l2": 0.0, "cos": 1.0000000000000144}
+{"tokens": 4128, "mode": "baseline", "stable": true, "times_ms": [3.9944, 3.93563, 3.93629, 3.93628, 3.93462, 3.93689, 3.93488, 3.93608, 3.93534, 3.93952, 3.94629, 3.93555], "median_ms": 3.9361800000000002}
+{"tokens": 4128, "mode": "before_gather", "stable": true, "times_ms": [3.7886, 3.78003, 3.77665, 3.77886, 3.77838, 3.78002, 3.77556, 3.77833, 3.77607, 3.78076, 3.7881, 3.78175], "median_ms": 3.77944}
+{"tokens": 16512, "input_sha": "62663b4877eb622f0d7d9f6e461549512f7ba6798f45e1ae3590f1d8e657f2d2", "routes_sha": "9b045a33a944910b4cdf0c0aea95d09f2fecf1b6ef29528303a3e5d4357c76c6", "scores_sha": "8d6f1a0db3c13f223caa01d214ab082e8762d627dbf20ab3f092f3244e8b8044", "unique": 227, "min": 0.029808614403009415, "max": 0.4610918164253235}
+{"tokens": 16512, "mode": "baseline", "sha": "915b57cc708ba14723f3e7a3de22532c7d40d0c29795e009a69e6324402a992e"}
+{"tokens": 16512, "mode": "before_gather", "sha": "915b57cc708ba14723f3e7a3de22532c7d40d0c29795e009a69e6324402a992e"}
+{"tokens": 16512, "reference": "baseline", "candidate": "before_gather", "bit_differences": 0, "total": 67633152, "max_abs": 0.0, "rel_l2": 0.0, "cos": 1.0000000000003793}
+{"tokens": 16512, "mode": "baseline", "stable": true, "times_ms": [15.03696, 15.02369, 15.01996, 15.01913, 15.01585, 15.02789, 15.01962, 15.02283, 15.02152, 15.02039, 15.01554, 15.02941], "median_ms": 15.020955}
+{"tokens": 16512, "mode": "before_gather", "stable": true, "times_ms": [14.28683, 14.28924, 14.29295, 14.28951, 14.28505, 14.28872, 14.28822, 14.28752, 14.29141, 14.28717, 14.28704, 14.2919], "median_ms": 14.28847}
+{"done": "quant_order"}

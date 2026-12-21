@@ -1,0 +1,33 @@
+{
+  "key": "bm",
+  "video_sha": "70b1b4b50c0ede75b8c2468bd56ef744688e526175baa97663d4f4d1f1817cc0",
+  "yaml_sha": "97516c5afb008646f232d20caef90671e8a9b043cfb8608c1d9b0adce7c1c9a9",
+  "client": [
+    "Video session started: request_id=video_stream-eeef96dd596945329bc02c275741d3fc format=m4s",
+    "[chunk 001] kind=media bytes=1100128 frames=13 generation_chunk=0 active_interactions=[] elapsed=9.34s total_bytes=1100128 total_frames=0 total_elapsed=9.34s",
+    "[chunk 002] kind=media bytes=1149196 frames=12 generation_chunk=1 active_interactions=[] elapsed=0.84s total_bytes=2249324 total_frames=10 total_elapsed=10.18s",
+    "[chunk 003] kind=media bytes=1161285 frames=12 generation_chunk=2 active_interactions=[] elapsed=0.86s total_bytes=3410609 total_frames=23 total_elapsed=11.04s",
+    "[chunk 004] kind=trailer bytes=89219 frames=0 generation_chunk=None active_interactions=[] elapsed=0.01s total_bytes=3499828 total_frames=36 total_elapsed=11.05s",
+    "Session complete: {\"type\": \"session.done\", \"request_id\": \"video_stream-eeef96dd596945329bc02c275741d3fc\", \"chunks\": 4, \"stopped\": false}",
+    "[decode] total_frames=37 status=complete total_elapsed=11.05s"
+  ],
+  "decode": {
+    "shape": [
+      1376,
+      768,
+      3
+    ],
+    "count": 37,
+    "min_std": 57.67180822160999,
+    "min_mean": 127.70314802618297,
+    "max_mean": 130.339111328125,
+    "black": 0,
+    "sha256_rgb": "d6f4acd7a60bd09ce0660d31dfd64b1eb43475a9992b15b9fcbc91e1ca656b8f"
+  },
+  "request": {
+    "job": "bm",
+    "ready_s": 102.01445683976635,
+    "client_wall_s": 11.377248810138553,
+    "bytes": 3496844
+  }
+}
