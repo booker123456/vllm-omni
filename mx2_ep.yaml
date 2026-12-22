@@ -26,7 +26,7 @@ stages:
       backbone_precision: bf16
       refiner_precision: int8
       moe_parallel_mode: ep
-      moe_backend: mindiesd
+      moe_backend: fused
       stage_residency: auto
       ar_diffusion_max_grid_tokens: 1152
       ar_diffusion_kv_config:

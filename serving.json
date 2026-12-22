@@ -1,0 +1,40 @@
+[
+  {
+    "job": "bf16_ep",
+    "ready_s": 94.01412983983755,
+    "client_wall_s": 109.63567726034671,
+    "bytes": 20283198,
+    "shape": [
+      1376,
+      768,
+      3
+    ],
+    "count": 241,
+    "min_std": 56.51972494656449,
+    "min_mean": 129.1164402530483,
+    "max_mean": 135.40642979348354,
+    "black": 0,
+    "sha256_rgb": "fd683df63ca82b6abec36d8de391c609f6114036b309a1abef226d17d68a8189",
+    "audio_samples": 483024,
+    "audio_rate": 48000
+  },
+  {
+    "job": "mx2_ep",
+    "ready_s": 100.0149366799742,
+    "client_wall_s": 108.58664882974699,
+    "bytes": 20654306,
+    "shape": [
+      1376,
+      768,
+      3
+    ],
+    "count": 241,
+    "min_std": 56.66963399730089,
+    "min_mean": 128.96784093891313,
+    "max_mean": 135.72108731528584,
+    "black": 0,
+    "sha256_rgb": "33e62c075f555d8a575cbfe859ced5d6e18b280962c1564f8b23a91d43154473",
+    "audio_samples": 483024,
+    "audio_rate": 48000
+  }
+]

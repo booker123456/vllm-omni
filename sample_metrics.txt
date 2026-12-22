@@ -1,30 +1,30 @@
-4128 bf16 4.345115 ms 0.0 % reduction vs native
-4128 bf16_sd 2.75161 ms 36.67 % reduction vs native
-4128 bf16_ep 3.52107 ms 18.96 % reduction vs native
+4128 bf16 4.347525 ms 0.0 % reduction vs native
+4128 bf16_sd 2.7565150000000003 ms 36.6 % reduction vs native
+4128 bf16_ep 3.5228900000000003 ms 18.97 % reduction vs native
 4128-bf16.bf16 16 tokens 677206df9932fc1f640b47e32e2370a9053011e92871fe63dc805220f1ce581c
 4128-bf16_sd.bf16 16 tokens 0324a937c5ac7920818eabba6208cf097cf7452651891d1bff96ea6c7ae42534
 bf16 bf16_sd {'changed': 20708, 'total': 65536, 'cosine': 0.999997642149759, 'relative_l2': 0.0021799269177396625, 'max_abs': 0.03125}
 4128-bf16_ep.bf16 16 tokens d71284a6fb8a6824b6e84739515645e5e4f87110b7120a2770dff60811d885fe
 bf16 bf16_ep {'changed': 34596, 'total': 65536, 'cosine': 0.9999942496181566, 'relative_l2': 0.003401098890981014, 'max_abs': 0.03125}
-4128 mx 3.9329799999999997 ms 0.0 % reduction vs native
-4128 mx_sd 2.18999 ms 44.32 % reduction vs native
-4128 mx_ep 2.619325 ms 33.4 % reduction vs native
+4128 mx 3.9336599999999997 ms 0.0 % reduction vs native
+4128 mx_sd 2.1981450000000002 ms 44.12 % reduction vs native
+4128 mx_ep 2.620945 ms 33.37 % reduction vs native
 4128-mx.bf16 16 tokens ee6a641505a0f68d30053eb165dc0e7f44d3919e5b449775fd3f48a3e3630d24
 4128-mx_sd.bf16 16 tokens c83b046521ba67e0e95fbd34ab262de50319fe1341c700464c433af6ac211e29
 mx mx_sd {'changed': 56565, 'total': 65536, 'cosine': 0.9998820565142181, 'relative_l2': 0.015722263151620116, 'max_abs': 0.1875}
 4128-mx_ep.bf16 16 tokens bc65f4ac3ad5570a5f20eff8d470a7a6c62d4e6308099591ca720cba109aeca0
 mx mx_ep {'changed': 56974, 'total': 65536, 'cosine': 0.9998804944021928, 'relative_l2': 0.0157642241171049, 'max_abs': 0.1875}
-16512 bf16 15.93333 ms 0.0 % reduction vs native
-16512 bf16_sd 8.667935 ms 45.6 % reduction vs native
-16512 bf16_ep 12.105945 ms 24.02 % reduction vs native
+16512 bf16 15.92892 ms 0.0 % reduction vs native
+16512 bf16_sd 8.66246 ms 45.62 % reduction vs native
+16512 bf16_ep 12.10623 ms 24.0 % reduction vs native
 16512-bf16.bf16 16 tokens 677206df9932fc1f640b47e32e2370a9053011e92871fe63dc805220f1ce581c
 16512-bf16_sd.bf16 16 tokens 0324a937c5ac7920818eabba6208cf097cf7452651891d1bff96ea6c7ae42534
 bf16 bf16_sd {'changed': 20708, 'total': 65536, 'cosine': 0.999997642149759, 'relative_l2': 0.0021799269177396625, 'max_abs': 0.03125}
 16512-bf16_ep.bf16 16 tokens d71284a6fb8a6824b6e84739515645e5e4f87110b7120a2770dff60811d885fe
 bf16 bf16_ep {'changed': 34596, 'total': 65536, 'cosine': 0.9999942496181566, 'relative_l2': 0.003401098890981014, 'max_abs': 0.03125}
-16512 mx 14.979815 ms 0.0 % reduction vs native
-16512 mx_sd 7.4996 ms 49.94 % reduction vs native
-16512 mx_ep 9.02849 ms 39.73 % reduction vs native
+16512 mx 14.978485 ms 0.0 % reduction vs native
+16512 mx_sd 7.506485 ms 49.88 % reduction vs native
+16512 mx_ep 9.033100000000001 ms 39.69 % reduction vs native
 16512-mx.bf16 16 tokens ee6a641505a0f68d30053eb165dc0e7f44d3919e5b449775fd3f48a3e3630d24
 16512-mx_sd.bf16 16 tokens c83b046521ba67e0e95fbd34ab262de50319fe1341c700464c433af6ac211e29
 mx mx_sd {'changed': 56565, 'total': 65536, 'cosine': 0.9998820565142181, 'relative_l2': 0.015722263151620116, 'max_abs': 0.1875}
