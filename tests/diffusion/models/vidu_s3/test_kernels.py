@@ -1088,3 +1088,104 @@ def test_vidu_norm_rope_direct(
     for expected, got, zero in zip(ref, actual, later, strict=True):
         torch.testing.assert_close(got, expected, atol=0, rtol=0)
         assert torch.count_nonzero(zero).item() == 0
+
+
+@pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
+@torch.inference_mode()
+def test_vidu_cannbot_avatar_history_norm_rope(device: torch.device, monkeypatch) -> None:
+    from unittest.mock import patch
+
+    pytest.importorskip("cannbotdsl")
+    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import avatar_history_norm_rope, temporal_rotary, video_rotary
+    from vllm_omni.platforms.npu.models import vidu_s3, vidu_s3_norm_rope
+
+    gen = torch.Generator().manual_seed(42)
+    flag = "VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE"
+    vw, aw, identity = torch.randn(3, 128, generator=gen, dtype=torch.bfloat16).to(device).unbind()
+    for nv, na in ((37, 7), (63, 3)):
+        video, audio = [torch.randn(n, 8, 128, generator=gen, dtype=torch.bfloat16).to(device) for n in (nv, na)]
+        video[0].zero_()
+        audio[1].mul_(1e-4)
+        before = video.clone(), audio.clone()
+        vp = video_rotary([(1, 1, nv)], 2, 128, device, mode="exp")
+        ap = temporal_rotary(2, na, 32, device, mode="exp")
+        args = vw, aw, vp, ap, identity
+        monkeypatch.delenv(flag, raising=False)
+        expected = avatar_history_norm_rope(video, audio, *args)
+        monkeypatch.setenv(flag, "1")
+        with patch.object(vidu_s3_norm_rope, "history_norm_rope", wraps=vidu_s3_norm_rope.history_norm_rope) as op:
+            actual = avatar_history_norm_rope(video, audio, *args)
+            op.assert_called_once()
+        for got, ref in zip(actual, expected, strict=True):
+            torch.testing.assert_close(got, ref, atol=0.03125, rtol=0.008)
+            assert (got.float() - ref.float()).norm() < 1e-3 * ref.float().norm()
+        for raw, saved in zip((video, audio), before, strict=True):
+            torch.testing.assert_close(raw, saved, rtol=0, atol=0)
+        assert vidu_s3.fused_history_norm_rope(video[:, ::2], audio[:, ::2], *args) is None
+        assert vidu_s3.fused_history_norm_rope(video, audio[:0], *args) is None
+
+
+@pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
+@pytest.mark.parametrize("mode", ["backbone", "refiner", "selected"])
+@pytest.mark.parametrize("add", [False, True])
+def test_vidu_rms_affine(device: torch.device, mode: str, add: bool, monkeypatch) -> None:
+    pytest.importorskip("cannbotdsl")
+    from vllm_omni.platforms.npu.models.vidu_s3 import fused_rms_affine
+
+    torch.manual_seed(42)
+    refiner = mode != "backbone"
+    x = torch.randn(1, 7, 4096, dtype=torch.bfloat16, device=device)
+    x[:, 0].zero_()
+    skip = torch.randn_like(x) if add else None
+    scale = torch.randn(4096, device=device, dtype=torch.float32 if refiner else torch.bfloat16)
+    selector = None
+    if mode == "selected":
+        scale = torch.randn(2, 4, 4096, device=device)[:, 2]
+        selector = torch.tensor([0, 1, 1, 0, 0, 1, 0], device=device)
+    kwargs = dict(refiner=refiner, selector=selector)
+    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", "0")
+    assert fused_rms_affine(x, scale, skip, **kwargs) is None
+    monkeypatch.setenv("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE", "1")
+    assert fused_rms_affine(x[:, :0], scale, skip, **kwargs) is None
+    assert fused_rms_affine(x[..., ::2], scale, skip, **kwargs) is None
+    result = fused_rms_affine(x, scale, skip, **kwargs)
+    assert result is not None and result.shape == x.shape and result.dtype == x.dtype
+    norm = x.float() * torch.rsqrt(x.float().square().mean(-1, keepdim=True) + 1e-6)
+    factor = scale if selector is None else scale[selector]
+    expected = ((norm if refiner else norm.bfloat16()) * factor).bfloat16()
+    if add:
+        expected = skip + expected
+    torch.testing.assert_close(result, expected, atol=0.03125, rtol=0.008)
+    assert (result.float() - expected.float()).norm() < 1e-3 * expected.float().norm()
+
+
+@pytest.mark.parametrize("device", _ASCEND[1:], indirect=True)
+@pytest.mark.parametrize("add", [False, True])
+@torch.inference_mode()
+def test_vidu_rms_queue_ordering(device: torch.device, add: bool, monkeypatch) -> None:
+    """The native submission must see earlier producers on the active NPU stream."""
+    pytest.importorskip("cannbotdsl")
+    from vllm_omni.platforms.npu.models import vidu_s3_norm_rope_launch as launcher
+    from vllm_omni.platforms.npu.models import vidu_s3_rms_affine as rms
+    from vllm_omni.platforms.npu.models import vidu_s3_rms_launch as adapter
+
+    if adapter.queue_adapter() is None:
+        pytest.skip("Requires the TorchNPU queue extension")
+    x = torch.randn((7, 4096), dtype=torch.bfloat16, device=device)
+    gain = torch.randn(4096, device=device, dtype=x.dtype)
+    residual = torch.randn_like(x) if add else None
+    other = torch.npu.Stream(device=device)
+    other.wait_stream(torch.npu.current_stream(device))
+    with torch.npu.stream(other):
+        with monkeypatch.context() as patch:
+            patch.setattr(adapter, "queue_adapter", lambda: None)
+            expected = rms.rms_mul_add(x + 0.125, gain, residual) + 1
+
+        def fail(*args, **kwargs):
+            pytest.fail("Unexpected fallback from the native submission path")
+
+        monkeypatch.setattr(launcher, "try_launch", fail)
+        monkeypatch.setattr(rms, "_program", fail)
+        actual = rms.rms_mul_add(x + 0.125, gain, residual) + 1
+    torch.npu.current_stream(device).wait_stream(other)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)

@@ -485,6 +485,30 @@ def qkv_norm_rope(
     return q, k, v.contiguous() if write else v, history
 
 
+def avatar_history_norm_rope(
+    video: Tensor,
+    audio: Tensor,
+    video_weight: Tensor,
+    audio_weight: Tensor,
+    video_phases: RotaryPhases,
+    audio_phases: RotaryPhases,
+    identity: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """Recompute both history keys from pre-norm K. Only video receives the identity embedding."""
+    if video.device.type == "npu":
+        from vllm_omni.platforms.npu.models import vidu_s3
+
+        result = vidu_s3.fused_history_norm_rope(
+            video, audio, video_weight, audio_weight, video_phases, audio_phases, identity
+        )
+        if result is not None:
+            return result
+    return (
+        apply_rotary(video, video_phases, norm_weight=video_weight, apply_norm=True, norm_bf16_gain=True) + identity,
+        apply_rotary(audio, audio_phases, norm_weight=audio_weight, apply_norm=True, norm_bf16_gain=True),
+    )
+
+
 def apply_rotary(
     x: Tensor,
     phases: RotaryPhases,

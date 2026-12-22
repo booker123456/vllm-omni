@@ -21,7 +21,14 @@ from vllm_omni.platforms import current_omni_platform
 
 from .kernels.gemm import dense_bucket_splits
 from .kernels.moe_gemm import ExpertRouting, dispatch, expert_tuning_rows
-from .kernels.rope import RotaryPhases, apply_rotary, qkv_norm_rope, temporal_rotary, video_rotary
+from .kernels.rope import (
+    RotaryPhases,
+    apply_rotary,
+    avatar_history_norm_rope,
+    qkv_norm_rope,
+    temporal_rotary,
+    video_rotary,
+)
 from .kernels.shuffle_weighted_sum import shuffle_weighted_sum
 from .kv_history import BODY_FRAMES, CACHE_FRAME_LIMITS, ViduS3PagedHistory
 from .layers import (
@@ -1089,16 +1096,17 @@ class MoEAttention(nn.Module):
         video_keys, video_values, audio_keys, audio_values = [], [], [], []
         if history:
             hk, hv, hak, history_audio_value = (torch.cat(parts) for parts in zip(*history))
-            video_keys.append(
-                apply_rotary(
-                    hk, pos.history_video, norm_weight=self.k_layernorm.weight, apply_norm=True, norm_bf16_gain=True
-                )
-                + identity
+            hk, hak = avatar_history_norm_rope(
+                hk,
+                hak,
+                self.k_layernorm.weight,
+                self.a_k_layernorm.weight,
+                pos.history_video,
+                pos.history_audio,
+                identity,
             )
+            video_keys.append(hk)
             video_values.append(hv)
-            hak = apply_rotary(
-                hak, pos.history_audio, norm_weight=self.a_k_layernorm.weight, apply_norm=True, norm_bf16_gain=True
-            )
             video_keys.append(hak)
             video_values.append(history_audio_value)
             audio_keys.append(hak)
@@ -1339,12 +1347,12 @@ class MoEBlock(ViduS3BackboneBlock):
         ref_input = refs
         if pos.references is not None:
             rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
-            ref_input = self.norm(refs) * rs
+            ref_input = self.modulate(refs, rs)
         vx, ax, rx, cx, current = self.self_attention.avatar(
-            self.norm(video) * xs,
-            self.norm(audio) * audio_attn_scale,
+            self.modulate(video, xs),
+            self.modulate(audio, audio_attn_scale),
             ref_input,
-            self.norm(caption) * cs if caption_kv is None else None,
+            self.modulate(caption, cs) if caption_kv is None else None,
             pos,
             history,
             caption_kv=caption_kv,
@@ -1353,38 +1361,38 @@ class MoEBlock(ViduS3BackboneBlock):
             reference_pending=reference_pending,
         )
         if rx is not None:
-            refs = refs + self.norm(rx) * rg
+            refs = self.modulate(rx, rg, refs)
             counts = sequence_counts(sum(pos.reference_sizes), self.tp_group)
-            refs = refs + self.norm(self.x_mlp(self.norm(refs) * rms, counts)) * rmg
-        video = video + self.norm(vx) * xg
+            refs = self.modulate(self.x_mlp(self.modulate(refs, rms), counts), rmg, refs)
+        video = self.modulate(vx, xg, video)
         counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        video = video + self.norm(self.x_mlp(self.norm(video) * xms, counts)) * xmg
-        audio = audio + self.norm(ax) * ag
+        video = self.modulate(self.x_mlp(self.modulate(video, xms), counts), xmg, video)
+        audio = self.modulate(ax, ag, audio)
         counts = sequence_counts(pos.audio.cos.shape[0], self.tp_group)
-        audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams, counts)) * amg
+        audio = self.modulate(self.a_mlp(self.modulate(audio, ams), counts), amg, audio)
         if not self.last and caption_kv is None:
-            caption = caption + self.norm(cx) * cg
+            caption = self.modulate(cx, cg, caption)
             counts = sequence_counts(pos.caption_tokens, self.tp_group)
-            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms, counts)) * cmg
+            caption = self.modulate(self.c_mlp(self.modulate(caption, cms), counts), cmg, caption)
         return video, audio, refs, caption, current
 
     def prefill_editing(self, refs, caption, reference_ropes, reference_segment):
         ss, sg, sms, smg = self.x_modulation[0].unbind(0)
         cs, cg, cms, cmg = self.c_modulation.unbind(0)
         rx, cx, conditions = self.self_attention.prefill_editing(
-            self.norm(refs) * ss,
-            self.norm(caption) * cs,
+            self.modulate(refs, ss),
+            self.modulate(caption, cs),
             reference_ropes,
             reference_segment,
         )
         if rx is not None:
-            refs = refs + self.norm(rx) * sg
+            refs = self.modulate(rx, sg, refs)
             # Every TP rank keeps the full reference stream, so the experts add
             # their replicas instead of exchanging rows.
-            refs = refs + self.norm(self.x_mlp(self.norm(refs) * sms)) * smg
+            refs = self.modulate(self.x_mlp(self.modulate(refs, sms)), smg, refs)
         if not self.last:
-            caption = caption + self.norm(cx) * cg
-            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
+            caption = self.modulate(cx, cg, caption)
+            caption = self.modulate(self.c_mlp(self.modulate(caption, cms)), cmg, caption)
         return refs, caption, conditions
 
     def editing(
@@ -1403,8 +1411,8 @@ class MoEBlock(ViduS3BackboneBlock):
         if source is not None:
             ss, sg, sms, smg = self.x_modulation[0].unbind(0)
         vx, sx, current = self.self_attention.editing(
-            self.norm(video) * xs,
-            self.norm(source) * ss if source is not None else None,
+            self.modulate(video, xs),
+            self.modulate(source, ss) if source is not None else None,
             conditions,
             pos,
             history,
@@ -1412,20 +1420,20 @@ class MoEBlock(ViduS3BackboneBlock):
             workspace=workspace,
         )
         counts = sequence_counts(pos.video.cos.shape[0], self.tp_group)
-        video = video + self.norm(vx) * xg
+        video = self.modulate(vx, xg, video)
         if self.last:
-            video = video + self.norm(self.x_mlp(self.norm(video) * xms, counts)) * xmg
+            video = self.modulate(self.x_mlp(self.modulate(video, xms), counts), xmg, video)
         elif source is None:
-            x_in = self.norm(video) * xms
+            x_in = self.modulate(video, xms)
             x_out = self.x_mlp.editing_targets(x_in, counts) if isinstance(self.x_mlp, MoE) else self.x_mlp(x_in)
-            video = video + self.norm(x_out) * xmg
+            video = self.modulate(x_out, xmg, video)
         else:
-            source = source + self.norm(sx) * sg
-            x_in, s_in = self.norm(video) * xms, self.norm(source) * sms
+            source = self.modulate(sx, sg, source)
+            x_in, s_in = self.modulate(video, xms), self.modulate(source, sms)
             paired_counts = tuple(2 * count for count in counts)
             x_out, s_out = self.x_mlp(torch.cat((x_in, s_in)), paired_counts).split((len(video), len(source)))
-            video = video + self.norm(x_out) * xmg
-            source = source + self.norm(s_out) * smg
+            video = self.modulate(x_out, xmg, video)
+            source = self.modulate(s_out, smg, source)
         return video, source, current
 
 
