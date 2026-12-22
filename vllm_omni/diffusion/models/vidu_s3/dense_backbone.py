@@ -1289,10 +1289,10 @@ class DenseBlock(ViduS3BackboneBlock):
         reference_input = None
         if reference is not None:
             rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
-            reference_input = self.norm(reference) * rs
+            reference_input = self.modulate(reference, rs)
         cx, ax, rx, conditions, raw_audio = self.self_attention.prepare_conditions(
-            None if caption_kv is not None else self.norm(caption) * cs,
-            self.norm(audio) * audio_attn_scale,
+            None if caption_kv is not None else self.modulate(caption, cs),
+            self.modulate(audio, audio_attn_scale),
             reference_input,
             history,
             audio_rope,
@@ -1303,13 +1303,13 @@ class DenseBlock(ViduS3BackboneBlock):
             caption_kv=caption_kv,
         )
         if self.c_mlp is not None and caption_kv is None:
-            caption = caption + self.norm(cx) * cg
-            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
-        audio = audio + self.norm(ax) * ag
-        audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams)) * amg
+            caption = self.modulate(cx, cg, caption)
+            caption = self.modulate(self.c_mlp(self.modulate(caption, cms)), cmg, caption)
+        audio = self.modulate(ax, ag, audio)
+        audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
         if reference is not None:
-            reference = reference + self.norm(rx) * rg
-            reference = reference + self.norm(self.x_mlp(self.norm(reference) * rms)) * rmg
+            reference = self.modulate(rx, rg, reference)
+            reference = self.modulate(self.x_mlp(self.modulate(reference, rms)), rmg, reference)
         return caption, audio, reference, conditions, raw_audio
 
     def prepare_audio_conditions(
@@ -1325,7 +1325,7 @@ class DenseBlock(ViduS3BackboneBlock):
         """Advance the replicated audio stream by one block against static caption and history KV."""
         audio_attn_scale, ag, ams, amg = self.a_modulation.unbind(0)
         ax, ak, av, raw_k = self.self_attention.prepare_audio_conditions(
-            self.norm(audio) * audio_attn_scale,
+            self.modulate(audio, audio_attn_scale),
             ck,
             cv,
             hk,
@@ -1333,8 +1333,8 @@ class DenseBlock(ViduS3BackboneBlock):
             audio_rope,
             history_rope,
         )
-        audio = audio + self.norm(ax) * ag
-        audio = audio + self.norm(self.a_mlp(self.norm(audio) * ams)) * amg
+        audio = self.modulate(ax, ag, audio)
+        audio = self.modulate(self.a_mlp(self.modulate(audio, ams)), amg, audio)
         return audio, ak, av, raw_k
 
     def forward_avatar(
@@ -1351,7 +1351,7 @@ class DenseBlock(ViduS3BackboneBlock):
     ):
         scale, gate, mlp_scale, mlp_gate = self.x_modulation[step].unbind(0)
         attended, kv = self.self_attention(
-            self.norm(video) * scale,
+            self.modulate(video, scale),
             conditions,
             history,
             video_rope,
@@ -1359,24 +1359,24 @@ class DenseBlock(ViduS3BackboneBlock):
             prepared_kv=prepared_kv,
             write=write,
         )
-        video = video + self.norm(attended) * gate
-        video = video + self.norm(self.x_mlp(self.norm(video) * mlp_scale)) * mlp_gate
+        video = self.modulate(attended, gate, video)
+        video = self.modulate(self.x_mlp(self.modulate(video, mlp_scale)), mlp_gate, video)
         return video, kv
 
     def prefill_editing(self, reference, caption, reference_rope, reference_segment):
         rs, rg, rms, rmg = self.x_modulation[0].unbind(0)
         cs, cg, cms, cmg = self.c_modulation.unbind(0)
         rx, cx, conditions = self.self_attention.prefill_editing(
-            self.norm(reference) * rs,
-            self.norm(caption) * cs,
+            self.modulate(reference, rs),
+            self.modulate(caption, cs),
             reference_rope,
             reference_segment,
         )
-        reference = reference + self.norm(rx) * rg
-        reference = reference + self.norm(self.x_mlp(self.norm(reference) * rms)) * rmg
+        reference = self.modulate(rx, rg, reference)
+        reference = self.modulate(self.x_mlp(self.modulate(reference, rms)), rmg, reference)
         if self.c_mlp is not None:
-            caption = caption + self.norm(cx) * cg
-            caption = caption + self.norm(self.c_mlp(self.norm(caption) * cms)) * cmg
+            caption = self.modulate(cx, cg, caption)
+            caption = self.modulate(self.c_mlp(self.modulate(caption, cms)), cmg, caption)
         return reference, caption, conditions
 
     def forward_editing(
@@ -1394,7 +1394,7 @@ class DenseBlock(ViduS3BackboneBlock):
         xs, xg, xms, xmg = self.x_modulation[step].unbind(0)
         if source_kv is not None:
             vx, _, video_kv, _ = self.self_attention.forward_editing(
-                self.norm(target) * xs,
+                self.modulate(target, xs),
                 None,
                 conditions,
                 history,
@@ -1402,24 +1402,24 @@ class DenseBlock(ViduS3BackboneBlock):
                 cache_sink=cache_sink,
                 source_kv=source_kv,
             )
-            target = target + self.norm(vx) * xg
-            target = target + self.norm(self.x_mlp(self.norm(target) * xms)) * xmg
+            target = self.modulate(vx, xg, target)
+            target = self.modulate(self.x_mlp(self.modulate(target, xms)), xmg, target)
             return target, None, video_kv, source_kv
         ns, ng, nms, nmg = self.x_modulation[0].unbind(0)
         vx, nx, video_kv, source_kv = self.self_attention.forward_editing(
-            self.norm(target) * xs,
-            self.norm(source) * ns,
+            self.modulate(target, xs),
+            self.modulate(source, ns),
             conditions,
             history,
             pos,
             cache_sink=cache_sink,
         )
-        target = target + self.norm(vx) * xg
-        source = source + self.norm(nx) * ng
-        target_in, source_in = self.norm(target) * xms, self.norm(source) * nms
+        target = self.modulate(vx, xg, target)
+        source = self.modulate(nx, ng, source)
+        target_in, source_in = self.modulate(target, xms), self.modulate(source, nms)
         target_out, source_out = self.x_mlp(torch.cat((target_in, source_in))).split((len(target), len(source)))
-        target = target + self.norm(target_out) * xmg
-        source = source + self.norm(source_out) * nmg
+        target = self.modulate(target_out, xmg, target)
+        source = self.modulate(source_out, nmg, source)
         return target, source, video_kv, source_kv
 
 

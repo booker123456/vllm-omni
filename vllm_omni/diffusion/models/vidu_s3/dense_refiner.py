@@ -346,6 +346,12 @@ def _refiner_affine_kernel(
 
 
 def refiner_affine(x, scale, residual=None, *, selector=None):
+    if x.device.type == "npu":
+        from vllm_omni.platforms.npu.models.vidu_s3 import fused_rms_affine
+
+        result = fused_rms_affine(x, scale, residual, refiner=True, selector=selector)
+        if result is not None:
+            return result
     width = x.shape[-1]
     rows = x.numel() // width if width > 0 else 0
     has_selector = selector is not None

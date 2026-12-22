@@ -267,3 +267,121 @@ def norm_rope(
         history if refiner else history.view(-1, 128),
     )
     return q, k, v, None if refiner else history
+
+
+@cbd.jit
+def _history_rows(x, gain, cos, sin, idx, identity, out, heads: cbd.Constexpr[int], width: cbd.Constexpr[int]):
+    layout = make_layout((heads, 128))
+    weight = Buffer(MemLoc.UB, gain.dtype, make_layout((128,)))
+    mem_copy(weight, gain)
+    xs = RingBuffer(MemLoc.UB, x.dtype, layout, depth=2)
+    cs = RingBuffer(MemLoc.UB, cos.dtype, make_layout((1, width)), depth=2)
+    ss = RingBuffer(MemLoc.UB, sin.dtype, make_layout((1, width)), depth=2)
+    ys = RingBuffer(MemLoc.UB, x.dtype, layout, depth=2)
+    for token in range(cbd.get_block_idx(), cos.shape[0], cbd.get_block_num()):
+        mem_copy(xs.next_write(), tile_slice(x, (heads, 128), (token, 0)))
+        mem_copy(cs.next_write(), tile_slice(cos, (1, width), (token, 0)))
+        mem_copy(ss.next_write(), tile_slice(sin, (1, width), (token, 0)))
+        src = xs.next_read()
+        c = cs.next_read()
+        s = ss.next_read()
+        dst = ys.next_write()
+        with cbd.vf(mode="simd"):
+            m = reg.create_mask("all", elem_bits=32)
+            b = reg.create_mask("all", elem_bits=16)
+            pairs = reg.vreinterpret(reg.vload(idx, 0), dtypes.uint16)
+            restore = reg.vreinterpret(reg.vload(idx, 128), dtypes.uint16)
+            one = reg.vdups(1.0, dtypes.float32, mask=m)
+            if cbd.const_expr(width == 16):
+                active = reg.create_mask("vl16", elem_bits=32)
+                lanes = reg.varange(0, dtypes.uint32)
+                cosine = reg.vselect(reg.vgather(c, lanes, mask=active), one, cond_mask=active)
+                sine = reg.vselect(
+                    reg.vgather(s, lanes, mask=active), reg.vdups(0.0, dtypes.float32, mask=m), cond_mask=active
+                )
+            else:
+                cosine = reg.vload(c, 0)
+                sine = reg.vload(s, 0)
+            bias = reg.vload(identity, 0)
+            w = reg.vgather_reg(reg.vload(weight, 0), pairs)
+            gl = reg.vcast(w, dtypes.float32, mask=b, reg_layout=reg.RegLayout.ZERO)
+            gr = reg.vcast(w, dtypes.float32, mask=b, reg_layout=reg.RegLayout.ONE)
+            for h in range(heads):
+                offset = h * 128
+                paired = reg.vgather_reg(reg.vload(src, offset), pairs)
+                left = reg.vcast(paired, dtypes.float32, mask=b, reg_layout=reg.RegLayout.ZERO)
+                right = reg.vcast(paired, dtypes.float32, mask=b, reg_layout=reg.RegLayout.ONE)
+                squares = reg.vadd(reg.vmul(left, left, mask=m), reg.vmul(right, right, mask=m), mask=m)
+                total = reg.vdup(reg.vreduce_sum(squares, mask=m), mask=m)
+                mean = reg.vmuls(total, 0.0078125, mask=m)
+                scale = reg.vdiv(one, reg.vsqrt(reg.vadds(mean, 1e-6, mask=m), mask=m), mask=m)
+                # Avatar Pro caches raw K. Round before and after the gain, just like current K.
+                a = reg.vcast(reg.vmul(left, scale, mask=m), x.dtype, mask=m, rounding=reg.RoundingMode.RN)
+                z = reg.vcast(reg.vmul(right, scale, mask=m), x.dtype, mask=m, rounding=reg.RoundingMode.RN)
+                lval = reg.vmul(reg.vcast(a, dtypes.float32, mask=m), gl, mask=m)
+                rval = reg.vmul(reg.vcast(z, dtypes.float32, mask=m), gr, mask=m)
+                lval = reg.vcast(reg.vcast(lval, x.dtype, mask=m, rounding=reg.RoundingMode.RN), dtypes.float32, mask=m)
+                rval = reg.vcast(reg.vcast(rval, x.dtype, mask=m, rounding=reg.RoundingMode.RN), dtypes.float32, mask=m)
+                lo = reg.vsub(reg.vmul(lval, cosine, mask=m), reg.vmul(rval, sine, mask=m), mask=m)
+                hi = reg.vadd(reg.vmul(rval, cosine, mask=m), reg.vmul(lval, sine, mask=m), mask=m)
+                rl = reg.vcast(lo, x.dtype, mask=m, rounding=reg.RoundingMode.RN, reg_layout=reg.RegLayout.ZERO)
+                rr = reg.vcast(hi, x.dtype, mask=m, rounding=reg.RoundingMode.RN, reg_layout=reg.RegLayout.ONE)
+                rotated = reg.vgather_reg(reg.vbitwise_or(rl, rr, mask=b), restore)
+                if cbd.const_expr(width == 64):
+                    rotated = reg.vadd(rotated, bias, mask=b)
+                reg.vstore(dst, offset, rotated, b)
+        mem_copy(tile_slice(out, (heads, 128), (token, 0)), ys.next_read())
+
+
+@cbd.kernel
+def _history_norm_rope_kernel(vk, ak, vw, aw, vc, vs, ac, asin, bias, indices, vo, ao, heads: cbd.Constexpr[int]):
+    idx = Buffer(MemLoc.UB, indices.dtype, make_layout((256,)))
+    identity = Buffer(MemLoc.UB, bias.dtype, make_layout((128,)))
+    mem_copy(idx, indices)
+    mem_copy(identity, bias)
+    _history_rows(vk, vw, vc, vs, idx, identity, vo, heads, 64)
+    _history_rows(ak, aw, ac, asin, idx, identity, ao, heads, 16)
+
+
+@cbd.host
+def _launch_history(
+    vk, ak, vw, aw, vc, vs, ac, asin, bias, indices, vo, ao, heads: cbd.Constexpr[int], blocks: cbd.Constexpr[int]
+):
+    _history_norm_rope_kernel[blocks](vk, ak, vw, aw, vc, vs, ac, asin, bias, indices, vo, ao, heads)
+
+
+@lru_cache(maxsize=16)
+def _history_program(heads, blocks):
+    # The history grows until the rolling window fills. Share a single program across lengths.
+    video = cbd.Dim("video", min=1)
+    audio = cbd.Dim("audio", min=1)
+    vk = TensorSpec((video * heads, 128), dtypes.bfloat16)
+    ak = TensorSpec((audio * heads, 128), dtypes.bfloat16)
+    gain = TensorSpec((128,), dtypes.bfloat16)
+    vc = TensorSpec((video, 64), dtypes.float32)
+    ac = TensorSpec((audio, 16), dtypes.float32)
+    idx = TensorSpec((256,), dtypes.int16)
+    return cbd.compile(_launch_history, vk, ak, gain, gain, vc, vc, ac, ac, gain, idx, vk, ak, heads, blocks)
+
+
+def history_norm_rope(
+    vk: Tensor, ak: Tensor, vw: Tensor, aw: Tensor, vc: Tensor, vs: Tensor, ac: Tensor, asin: Tensor, identity: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Transform Avatar Pro video/audio history in one launch without modifying either cache."""
+    vo, ao = torch.empty_like(vk), torch.empty_like(ak)
+    program = _history_program(vk.shape[1], cbd.get_platform_info().vector_core_num)
+    program(
+        vk.view(-1, 128),
+        ak.view(-1, 128),
+        vw.detach(),
+        aw.detach(),
+        vc,
+        vs,
+        ac,
+        asin,
+        identity.detach(),
+        _indices(vk.device),
+        vo.view(-1, 128),
+        ao.view(-1, 128),
+    )
+    return vo, ao

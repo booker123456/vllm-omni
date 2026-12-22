@@ -191,10 +191,34 @@ For Avatar and Editing over WebSocket, see the
 ## Optional CANNBot DSL kernels on Ascend 950DT
 
 Install `cannbot-dsl` and a working CANN compiler in the runtime environment
-(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). Both kernel paths are
+(tested with `cannbot-dsl` 0.8.2 and CANN 9.3.0). All three switches are
 opt-in and import the package only when selected. The first call for a new
 shape and dtype may compile a program. Warm up each target resolution
 before serving requests.
+
+To enable all Vidu S3 DSL operators, set these variables before starting
+the workers. Each switch can also be used independently.
+
+```bash
+export VLLM_OMNI_VIDU_S3_CANNBOT_MATMUL=1
+export VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE=1
+export VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE=1
+```
+
+### RMS normalization, modulation and residual addition
+
+The RMS affine switch fuses normalization and scaling, including the
+residual addition when present. The Mini and Pro backbones apply BF16
+scales. The refiner uses FP32 scales, including those selected per token.
+Unsupported inputs keep the model's original implementation.
+
+For supported exports the worker builds a small C++ adapter against
+PyTorch and TorchNPU. It submits the kernel to the current stream through
+the TorchNPU task queue. This avoids draining earlier operations on each
+call. The adapter needs a C++17 compiler and the Python, PyTorch and
+TorchNPU development headers. If queued submission is unavailable the
+worker tries direct launch and then the standard DSL provider.
+Warm up both residual and non-residual calls before measuring latency.
 
 ### Fused QKV normalization and RoPE
 
@@ -205,11 +229,14 @@ timing or capturing a graph. The kernel consumes contiguous BF16
 It pairs channels separately within the video groups (32, 48, 48).
 Audio rotates only the first 32 channels. The refiner uses this path for
 batch size one and keeps FP32 through the rotation. Unsupported layouts,
-other devices, and separate history or segment rotations use the default path.
+other devices and separate segment rotations use the default path.
 
 The kernel also writes V and the backbone history key. Pro Avatar saves
 the original K. Mini and Pro Editing save the normalized K before rotation.
-The existing sink selection and identity additions run outside the kernel.
+For Avatar Pro, the same switch also enables a separate fused kernel for
+the cached video and audio keys. It reads both raw keys, normalizes and
+rotates them, and adds the identity embedding to the video result only.
+The cache remains unchanged. Sink selection stays outside the kernel.
 
 For any positive video token count and 8 or 32 local heads, the backbone uses
 `cannbotdsl.export_device` to compile the same kernel for the input shape.

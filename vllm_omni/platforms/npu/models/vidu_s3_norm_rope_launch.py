@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Fixed-shape Ascend 950 launcher for the CANNBot DSL norm/RoPE device export."""
+"""Fixed-shape Ascend 950 launcher for the CANNBot DSL Vidu device export."""
 
 import ctypes
 import subprocess
@@ -37,15 +37,15 @@ extern "C" int launch_vidu(void* stream, uint32_t blocks, uint8_t* x, uint8_t* q
 """
 
 
-def build_launcher(export):
+def build_launcher(export, *, wrapper=_WRAPPER, pointers=10):
     manifest = export.manifest
     symbol = manifest["symbol"]
     if manifest["core_type"] != "aiv" or manifest["arch"] != "dav-3510" or not symbol.isidentifier():
-        raise ValueError("Unexpected norm/RoPE device export")
+        raise ValueError("Unexpected Vidu device export")
     with TemporaryDirectory(prefix="vidu_norm_rope_") as tmp:
         root = Path(tmp)
         export.write(root)
-        (root / "launch.asc").write_text(_WRAPPER.replace("DSL_ENTRY", symbol))
+        (root / "launch.asc").write_text(wrapper.replace("DSL_ENTRY", symbol))
         compiler = ["bisheng", "-fPIC", "--npu-arch=dav-3510"]
         for flags in (
             ["-O3", "-std=c++17", "-x", "asc", "-c", "launch.asc", "-I", cbd.get_include(), "-o", "op.o"],
@@ -53,7 +53,7 @@ def build_launcher(export):
         ):
             subprocess.run(compiler + flags, cwd=root, check=True, capture_output=True)
         launch = ctypes.CDLL(str(root / "op.so")).launch_vidu
-    launch.argtypes = [ctypes.c_void_p, ctypes.c_uint32] + [ctypes.c_void_p] * 10
+    launch.argtypes = [ctypes.c_void_p, ctypes.c_uint32] + [ctypes.c_void_p] * pointers
     launch.restype = ctypes.c_int
     return launch
 
@@ -89,7 +89,7 @@ def try_launch(launch, blocks, owner, inputs, outputs):
         return False
 
     # Only inputs can come from another stream. The caller allocates all
-    # four dense outputs on the current stream immediately before launch.
+    # dense outputs on the current stream immediately before launch.
     for t in inputs:
         t.record_stream(owner)
     # Drain enqueued TorchNPU producers before issuing the native launch.
@@ -98,5 +98,5 @@ def try_launch(launch, blocks, owner, inputs, outputs):
         return False
     status = launch(handle, blocks, *addresses)
     if status:
-        raise RuntimeError(f"Ascend norm/RoPE launch failed with ACL error {status}")
+        raise RuntimeError(f"Ascend Vidu launch failed with ACL error {status}")
     return True

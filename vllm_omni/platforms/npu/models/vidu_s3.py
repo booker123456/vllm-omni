@@ -22,6 +22,7 @@ from vllm_omni.platforms.npu import is_a5
 
 if TYPE_CHECKING:
     from vllm_omni.diffusion.models.vidu_s3.kernels.moe_gemm import ExpertRouting
+    from vllm_omni.diffusion.models.vidu_s3.kernels.rope import RotaryPhases
 
 
 logger = init_logger(__name__)
@@ -54,6 +55,62 @@ def fused_swiglu(projected: Tensor) -> Tensor:
     import torch_npu
 
     return torch_npu.npu_swiglu(projected, dim=-1)
+
+
+def fused_rms_affine(
+    x: Tensor,
+    scale: Tensor,
+    residual: Tensor | None = None,
+    *,
+    refiner: bool = False,
+    selector: Tensor | None = None,
+) -> Tensor | None:
+    """Use the A5 DSL path only for supported non-affine block layouts."""
+    if (
+        os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_RMS_AFFINE") != "1"
+        or not is_a5(x.device)
+        or not x.numel()
+        or x.ndim < 2
+        or not x.is_contiguous()
+        or x.dtype != torch.bfloat16
+        or x.shape[-1] % 64
+        or x.shape[-1] > 8192
+        or scale.device != x.device
+        or scale.dtype != (torch.float32 if refiner else torch.bfloat16)
+        or not scale.ndim
+        or scale.shape[-1] != x.shape[-1]
+        or (
+            torch.is_grad_enabled()
+            and (x.requires_grad or scale.requires_grad or (residual is not None and residual.requires_grad))
+        )
+    ):
+        return None
+    if residual is not None and (
+        residual.shape != x.shape
+        or residual.device != x.device
+        or residual.dtype != x.dtype
+        or not residual.is_contiguous()
+    ):
+        return None
+    if selector is None:
+        if scale.numel() != x.shape[-1] or not scale.is_contiguous() or scale.ndim > x.ndim:
+            return None
+    else:
+        if (
+            not refiner
+            or selector.device != x.device
+            or selector.dtype != torch.long
+            or selector.ndim != 1
+            or selector.shape[0] != x.shape[-2]
+            or x.numel() != selector.numel() * x.shape[-1]
+            or scale.ndim != 2
+        ):
+            return None
+        scale = scale[selector]
+
+    from .vidu_s3_rms_affine import rms_mul_add
+
+    return rms_mul_add(x, scale, residual, per_row=selector is not None)
 
 
 def refiner_rms_norm(values: Tensor) -> Tensor:
@@ -237,6 +294,49 @@ def fused_norm_rope(
     from .vidu_s3_norm_rope import norm_rope
 
     return norm_rope(qkv.contiguous(), q_weight, k_weight, cosine, sine, pro=pro, raw=raw, refiner=refiner)
+
+
+def fused_history_norm_rope(
+    video: Tensor,
+    audio: Tensor,
+    video_weight: Tensor,
+    audio_weight: Tensor,
+    video_phases: RotaryPhases,
+    audio_phases: RotaryPhases,
+    identity: Tensor,
+) -> tuple[Tensor, Tensor] | None:
+    """Try a single launch for raw Avatar Pro keys from both history streams."""
+    if os.environ.get("VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE") != "1" or not is_a5(video.device):
+        return None
+    vc, vs, video_widths = video_phases
+    ac, asin, audio_widths = audio_phases
+    data = (video, audio, video_weight, audio_weight, identity)
+    phases = (vc, vs, ac, asin)
+    if (
+        video.ndim != 3
+        or audio.ndim != 3
+        or not video.numel()
+        or not audio.numel()
+        or video.shape[1:] != audio.shape[1:]
+        or video.shape[1] > 32
+        or video.shape[2] != 128
+        or video_widths != (32, 48, 48)
+        or audio_widths != (32,)
+        or vc.shape != (video.shape[0], 64)
+        or ac.shape != (audio.shape[0], 16)
+        or vc.shape != vs.shape
+        or ac.shape != asin.shape
+        or any(t.shape != (128,) for t in (video_weight, audio_weight, identity))
+        or any(t.dtype != torch.bfloat16 for t in data)
+        or any(t.dtype != torch.float32 for t in phases)
+        or any(t.device != video.device or not t.is_contiguous() for t in (*data, *phases))
+        or (torch.is_grad_enabled() and any(t.requires_grad for t in (*data, *phases)))
+    ):
+        return None
+
+    from .vidu_s3_norm_rope import history_norm_rope
+
+    return history_norm_rope(video, audio, video_weight, audio_weight, vc, vs, ac, asin, identity)
 
 
 def apply_grouped_rotary(
