@@ -1,0 +1,3 @@
+{"job": "base_off", "rank": 1, "index": 1, "dense": 0, "grouped": 0, "backbone": 50.9423, "refiner": 9.5109, "refiner_convert": 0, "vae": 0.5717, "vae_calls": 2, "backbone_calls": 1, "refiner_calls": 1, "total": 205.0201, "peak_gib": 67.204, "resident": []}
+{"job": "base_off", "rank": 1, "index": 2, "dense": 0, "grouped": 0, "backbone": 51.3386, "refiner": 9.6243, "refiner_convert": 0, "vae": 0.5537, "vae_calls": 2, "backbone_calls": 1, "refiner_calls": 1, "total": 203.6469, "peak_gib": 67.204, "resident": []}
+{"job": "base_off", "rank": 1, "index": 3, "dense": 0, "grouped": 0, "backbone": 50.7299, "refiner": 9.7628, "refiner_convert": 0, "vae": 0.5575, "vae_calls": 2, "backbone_calls": 1, "refiner_calls": 1, "total": 204.4822, "peak_gib": 67.204, "resident": []}

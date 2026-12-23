@@ -1,0 +1,3 @@
+{"job": "mx_on", "rank": 3, "index": 1, "dense": 481, "grouped": 56, "backbone": 55.1108, "refiner": 9.8053, "refiner_convert": 6.219, "vae": 0.2461, "vae_calls": 1, "backbone_calls": 1, "refiner_convert_calls": 1, "refiner_calls": 1, "total": 123.7399, "peak_gib": 46.485, "resident": ["backbone", "refiner", "vae"]}
+{"job": "mx_on", "rank": 3, "index": 2, "dense": 0, "grouped": 0, "backbone": 0, "refiner": 0, "refiner_convert": 0, "vae": 0, "total": 53.3388, "peak_gib": 48.195, "resident": ["backbone", "refiner", "vae"]}
+{"job": "mx_on", "rank": 3, "index": 3, "dense": 0, "grouped": 0, "backbone": 0, "refiner": 0, "refiner_convert": 0, "vae": 0, "total": 53.3452, "peak_gib": 48.196, "resident": ["backbone", "refiner", "vae"]}

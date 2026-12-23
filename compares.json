@@ -1,0 +1,22 @@
+{
+  "base_off-mx_off": {
+    "frames": 241,
+    "psnr_y": 21.91066015143983,
+    "ssim_y": 0.5893835053174562
+  },
+  "base_on-mx_on": {
+    "frames": 241,
+    "psnr_y": 21.91066015143983,
+    "ssim_y": 0.5893835053174562
+  },
+  "mx_off-mx_on": {
+    "frames": 241,
+    "psnr_y": "identical",
+    "ssim_y": 1.0
+  },
+  "base_off-base_on": {
+    "frames": 241,
+    "psnr_y": "identical",
+    "ssim_y": 1.0
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "629159af907d1c4d35832eddd9f3dd86c509235a921f5ea73fb506155a15a48a": {
+    "frames": 241,
+    "fps": 24.0,
+    "width": 768,
+    "height": 1376,
+    "starts": {
+      "video": 0.0,
+      "audio": 0.0
+    },
+    "ends": {
+      "video": 10.041666666666666,
+      "audio": 10.041666666666668
+    },
+    "y": "4431381f283a2641761d369fcad166d7bd94e1780b953e440271486069a522de",
+    "decoded_yuv": "425de764fa7fa0e034297e4649bc848201958aafce7ddee052f41d638df32322",
+    "audio": "33a59246de5ea63d7021c7d93e4df6aa2bb9cee0c980d194b9c10f10746dbb55",
+    "end_delta": -1.7763568394002505e-15
+  },
+  "440abe1daea0455be0a93bc38fd36cb8904040123b86d17ba82fd618e723af92": {
+    "frames": 241,
+    "fps": 24.0,
+    "width": 768,
+    "height": 1376,
+    "starts": {
+      "video": 0.0,
+      "audio": 0.0
+    },
+    "ends": {
+      "video": 10.041666666666666,
+      "audio": 10.041666666666668
+    },
+    "y": "04e7912f19d6fbb01c2c5af384b9abec41d0da30e120fbaf91ff9e20e044db8d",
+    "decoded_yuv": "8a1eb70e7a186329e02ffd669eb5cfa32a40637864c0966f6e6e7a3abbf7e132",
+    "audio": "33a59246de5ea63d7021c7d93e4df6aa2bb9cee0c980d194b9c10f10746dbb55",
+    "end_delta": -1.7763568394002505e-15
+  }
+}
