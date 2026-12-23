@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
+
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+import torch
+
+from vllm_omni.diffusion.layers import fused_moe
+from vllm_omni.diffusion.models.vidu_s3 import moe_backbone
+from vllm_omni.platforms.npu.layers.moe.mindiesd_moe import MindIESDFusedMoE
+
+pytestmark = [pytest.mark.core_model, pytest.mark.diffusion, pytest.mark.cpu]
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    kernel = Mock()
+
+    def fused(*, activation, **kwargs):
+        return kernel(activation=activation, **kwargs)
+
+    monkeypatch.setitem(sys.modules, "mindiesd", SimpleNamespace(fused_moe=fused))
+    monkeypatch.setattr(fused_moe.current_omni_platform, "create_diffusion_fused_moe", MindIESDFusedMoE)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: 4)
+    return kernel
+
+
+def test_mindiesd_requires_non_gated_gelu(monkeypatch, backend):
+    monkeypatch.setitem(sys.modules, "mindiesd", SimpleNamespace(fused_moe=lambda hidden_states: hidden_states))
+    with pytest.raises(RuntimeError, match="GELU"):
+        moe_backbone.MoE(8, 8, 16, 2, object(), quantized=False, parallel_mode="ep")
+
+
+def test_pre_routed_requires_platform_support(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: 4)
+    monkeypatch.setattr(fused_moe.current_omni_platform, "create_diffusion_fused_moe", lambda **kwargs: None)
+    with pytest.raises(ValueError, match="pre-routed"):
+        moe_backbone.MoE(8, 8, 16, 2, object(), quantized=False, parallel_mode="ep")
+
+
+@pytest.mark.parametrize("size,experts,quantized", [(1, 8, False), (2, 8, False), (4, 6, False), (4, 8, True)])
+def test_ep_rejects_invalid_layout(monkeypatch, size, experts, quantized):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: size)
+    with pytest.raises(ValueError, match="four ranks"):
+        moe_backbone.MoE(8, experts, 16, 2, object(), quantized=quantized, parallel_mode="ep")
+
+
+@pytest.mark.parametrize("sharded", [True, False])
+@pytest.mark.parametrize("mode", ["tp", "ep"])
+def test_mindiesd_reuses_routes_and_reduces_once(monkeypatch, sharded, mode, backend):
+    group = object()
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: 4)
+    model = moe_backbone.MoE(8, 8, 16, 2, group, quantized=False, parallel_mode=mode, moe_backend="fused")
+    x = torch.randn(4, 8, dtype=torch.bfloat16)
+    ids = torch.tensor([[0, 4], [7, 1], [3, 5], [1, 0]])
+    scores = torch.rand(4, 2)
+    partial = torch.randn_like(x)
+    fused = backend
+    fused.return_value = partial
+    assert not list(model.runner.state_dict())
+    monkeypatch.setattr(model.router, "forward", lambda hidden: (scores, ids))
+    monkeypatch.setattr(moe_backbone, "gather_sequence", lambda *args: x)
+    scatter, reduce = Mock(return_value=partial[:1]), Mock()
+    monkeypatch.setattr(moe_backbone, "reduce_scatter_sequence", scatter)
+    monkeypatch.setattr(torch.distributed, "all_reduce", reduce)
+    counts = (1, 1, 1, 1) if sharded else None
+    result = model(x[:1] if sharded else x, counts)
+    assert fused.call_count == 1
+    args = fused.call_args.kwargs
+    assert args["hidden_states"] is x and args["router_logits"].shape == (4, 8)
+    assert args["activation"] == "gelu"
+    assert args["num_experts"] == 8 and args["top_k"] == 2
+    experts, width = (8, 4) if mode == "tp" else (2, 16)
+    assert args["w13_weight"].shape == (experts, 8, width)
+    assert args["w2_weight"].shape == (experts, width, 8)
+    assert args["dispatcher_type"] == "static" and not args["use_fused_op"]
+    assert args["tp_group"] is (group if mode == "tp" else None)
+    assert args["ep_group"] is (group if mode == "ep" else None)
+    assert not args["inputs_sharded"] and not args["reduce_routed_out"]
+    weights, indices = args["custom_routing_function"](gating_output=args["router_logits"])
+    assert weights is scores and indices is ids
+    if sharded:
+        scatter.assert_called_once_with(partial, counts, group)
+        reduce.assert_not_called()
+        torch.testing.assert_close(result, partial[:1])
+    else:
+        reduce.assert_called_once_with(partial, group=group)
+        scatter.assert_not_called()
+        assert result is partial
+
+
+@pytest.mark.parametrize("size,quantized", [(1, False), (2, False), (4, True)])
+def test_mindiesd_tp_requires_four_ranks_and_bf16(monkeypatch, size, quantized):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: size)
+    with pytest.raises(ValueError, match="four ranks and BF16"):
+        moe_backbone.MoE(8, 8, 16, 2, object(), quantized=quantized, moe_backend="fused")
+
+
+def test_tp_experts_keep_ffn_shards(monkeypatch):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda group: 4)
+    model = moe_backbone.MoE(8, 8, 16, 2, object(), quantized=False)
+    assert model.runner is None
+    assert not model.expert_parallel
+    assert model.experts.linear_fc1.weight.shape == (8, 8, 4)
+    assert model.experts.linear_fc2.weight.shape == (8, 4, 8)
+
+
+@pytest.mark.parametrize("ep", [False, True])
+def test_mindiesd_mxfp8_scales_and_activation(monkeypatch, ep, backend):
+    monkeypatch.setitem(sys.modules, "mindiesd.quantization.config", SimpleNamespace(QuantConfig=dict))
+    monkeypatch.setitem(
+        sys.modules, "mindiesd.quantization.mode", SimpleNamespace(QuantAlgorithm=SimpleNamespace(W8A8_MXFP8="mx"))
+    )
+    monkeypatch.setitem(
+        sys.modules, "mindiesd.utils.get_platform", SimpleNamespace(get_npu_device=lambda: SimpleNamespace(name="A5"))
+    )
+    group = object()
+    up = SimpleNamespace(weight=torch.empty(2, 8, 4, dtype=torch.float8_e4m3fn), scale=object())
+    down = SimpleNamespace(weight=torch.empty(2, 4, 8, dtype=torch.float8_e4m3fn), scale=object())
+    runner = fused_moe.FusedMoE(
+        num_experts=8,
+        top_k=2,
+        hidden_size=8,
+        intermediate_size=4,
+        activation="gelu_no_mul",
+        reduce_results=False,
+        local_weights=fused_moe.LocalExpertWeights(up, down, group, ep),
+    )
+    x = torch.zeros(1, 8, dtype=torch.bfloat16)
+    runner.forward_routed(x, torch.rand(1, 2), torch.tensor([[1, 3]]))
+    args = backend.call_args.kwargs
+    assert args["ep_group" if ep else "tp_group"] is group
+    assert args["quant_config"] == {"quant_algo": "mx"}
+    assert args["w13_weight_scale"] is up.scale and args["w2_weight_scale"] is down.scale
+    assert args["activation"] == "gelu"
+    assert args["use_fused_op"] is False
+    down.weight = down.weight.bfloat16()
+    with pytest.raises(ValueError, match="precision pair"):
+        runner.forward_routed(x, torch.rand(1, 2), torch.tensor([[1, 3]]))
+    assert backend.call_count == 1
+
+
+@pytest.mark.parametrize("parallel_mode", ["tp", "ep"])
+def test_projection_policy_is_independent_of_placement(monkeypatch, parallel_mode, backend):
+    from vllm_omni.diffusion.models.vidu_s3 import layers
+    from vllm_omni.quantization.mxfp8_config import DiffusionMXFP8Config
+
+    config = DiffusionMXFP8Config(ignored_layers=["block.x_mlp.experts.linear_fc1", "block.x_mlp.experts.linear_fc2"])
+    linear = Mock(side_effect=lambda *args, **kwargs: torch.nn.Identity())
+    monkeypatch.setattr(layers, "ViduOnlineLinear", linear)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda group: 0)
+    monkeypatch.setattr(moe_backbone, "Attention", Mock())
+    block = moe_backbone.MoEBlock(
+        32,
+        4,
+        ffn=64,
+        condition_ffn=64,
+        num_experts=8,
+        expert_hidden_size=16,
+        top_k=2,
+        reference_embeddings=2,
+        avatar=True,
+        first=False,
+        last=False,
+        tp_group=object(),
+        quantized=False,
+        moe_parallel_mode=parallel_mode,
+        moe_backend="fused",
+        projections=layers.ViduProjections(config=config, prefix="block"),
+    )
+    assert isinstance(block.x_mlp.experts.linear_fc1, layers.GroupedBF16Linear)
+    assert isinstance(block.x_mlp.experts.linear_fc2, layers.GroupedBF16Linear)
+    configs = {call.kwargs["prefix"]: call.kwargs["quant_config"] for call in linear.call_args_list}
+    for name in ("self_attention.x_qkv", "self_attention.c_proj", "c_mlp.linear_fc1", "a_mlp.linear_fc2"):
+        assert configs[f"block.{name}"] is config

@@ -14,6 +14,7 @@ import torch
 import torch.distributed as dist
 from torch import Tensor, nn
 from torch.nn import functional as F
+from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
 
 from vllm_omni.diffusion.attention.layer import Attention
 from vllm_omni.experimental.ar_diffusion.kv_cache.segmented import ARDiffusionSegmentedKVState
@@ -34,8 +35,10 @@ from .kv_history import BODY_FRAMES, CACHE_FRAME_LIMITS, ViduS3PagedHistory
 from .layers import (
     AdaLN,
     CaptionEmbedding,
+    GroupedBF16Linear,
     GroupedW4A8Linear,
     TimestepEmbedding,
+    ViduProjections,
     ViduS3BackboneBlock,
     W4A8Linear,
     move_adaln_to_device,
@@ -71,11 +74,14 @@ class ViduS3MoEBackbone(nn.Module):
         subfolder: str | None = None,
         device: str | int | torch.device | None = None,
         dtype: str | torch.dtype = "bf16",
+        quant_config: QuantizationConfig | None = None,
         task: str = "avatar",
         timesteps: Sequence[float] | None = None,
         sink_frame_num: int | None = None,
         kv_cache_max_frames: int | None = None,
         tp_group: dist.ProcessGroup | None = None,
+        moe_parallel_mode: str = "tp",
+        moe_backend: str = "native",
     ) -> None:
         super().__init__()
         if task not in ("avatar", "editing"):
@@ -112,6 +118,8 @@ class ViduS3MoEBackbone(nn.Module):
         backend = config.get("gemm_backend", config.get("precision", "w4a8"))
         if backend not in ("bf16", "w4a8"):
             raise ValueError(f"Unsupported Pro GEMM backend: {backend!r}")
+        if quant_config is not None and backend != "bf16":
+            raise ValueError("Vidu S3 online quantization requires BF16 backbone weights")
         hidden, heads = config["hidden_size"], config["num_attention_heads"]
         depth = config["num_layers"]
         if heads <= 0 or hidden <= 0 or hidden % (16 * heads) or depth <= 0:
@@ -169,6 +177,9 @@ class ViduS3MoEBackbone(nn.Module):
                     quantized=backend == "w4a8",
                     first=i == 0,
                     last=i == depth - 1,
+                    moe_parallel_mode=moe_parallel_mode,
+                    moe_backend=moe_backend,
+                    projections=ViduProjections(quant_config, self.device, f"transformer.vidu_blocks.{i}"),
                     tp_group=tp_group,
                 )
                 for i in range(depth)
@@ -844,19 +855,54 @@ class MoE(nn.Module):
         tp_group=None,
         *,
         quantized: bool = True,
+        parallel_mode: str = "tp",
+        moe_backend: str = "native",
+        projections: ViduProjections = ViduProjections(),
     ):
         super().__init__()
         self.tp_group = tp_group
         self.router = Router(hidden, experts, top_k, tp_group)
-        if tp_group is not None:
-            size = dist.get_world_size(tp_group)
+        self.expert_parallel = parallel_mode == "ep"
+        fused = moe_backend == "fused" or self.expert_parallel
+        size = dist.get_world_size(tp_group) if tp_group is not None else 1
+        if fused and (quantized or size != 4):
+            raise ValueError("FusedMoE requires four ranks and BF16 source weights")
+        if self.expert_parallel:
+            if experts % size:
+                raise ValueError("Static EP requires four ranks and evenly divisible experts")
+            experts //= size
+        elif tp_group is not None:
             expert_hidden = _local_ffn_width(expert_hidden, size, quantized)
-        self.experts = GroupedMLP(experts, hidden, expert_hidden, quantized=quantized)
-        if tp_group is not None:
+        self.experts = GroupedMLP(
+            experts, hidden, expert_hidden, quantized=quantized, projections=projections.child("experts")
+        )
+        self.runner = None
+        if fused:
+            from vllm_omni.diffusion.layers.fused_moe import FusedMoE, LocalExpertWeights
+
+            up, down = self.experts.linear_fc1, self.experts.linear_fc2
+            if type(up) is not type(down):
+                raise ValueError("FusedMoE requires matching FC1 and FC2 precision")
+            self.runner = FusedMoE(
+                prefix=projections.prefix,
+                num_experts=self.router.gate.out_features,
+                top_k=top_k,
+                hidden_size=hidden,
+                intermediate_size=expert_hidden,
+                activation="gelu_no_mul",
+                reduce_results=False,
+                local_weights=LocalExpertWeights(up, down, tp_group, self.expert_parallel),
+            )
+        if self.expert_parallel:
+            self.experts.linear_fc1.ep_merge_axis = 2
+            self.experts.linear_fc2.ep_merge_axis = 1
+        elif tp_group is not None:
             self.experts.linear_fc1.tp_partition = "column"
             self.experts.linear_fc2.tp_partition = "row"
 
     def run_experts(self, x: Tensor, weights: Tensor, indices: Tensor) -> Tensor:
+        if self.runner is not None:
+            return self.runner.forward_routed(x, weights, indices)
         routing = dispatch(indices, self.router.gate.out_features)
         values = self.experts(x, routing)
         output = values.new_empty((x.shape[0], values.shape[1]))
@@ -914,36 +960,20 @@ class MoE(nn.Module):
         return reduce_scatter_sequence(paired, paired_counts, self.tp_group)[:local]
 
 
-class GroupedBF16Linear(nn.Module):
-    """Released expert matrices are stored as [expert, input, output] on each TP rank."""
-
-    def __init__(self, experts: int, in_features: int, out_features: int):
-        super().__init__()
-        self.weight = nn.Parameter(torch.empty(experts, in_features, out_features, dtype=torch.bfloat16))
-
-    def forward(self, x: Tensor, routing: ExpertRouting, *, gather: bool = False) -> Tensor:
-        if gather:
-            x = x.index_select(0, routing.token_indices.long())
-        if not x.shape[0]:
-            return x.new_empty((0, self.weight.shape[-1]))
-        if x.device.type == "npu":
-            from vllm_omni.platforms.npu.models.vidu_s3 import grouped_bf16_linear
-
-            return grouped_bf16_linear(x, self.weight, routing.row_offsets)
-        offsets = routing.row_offsets.tolist()
-        output = x.new_empty((x.shape[0], self.weight.shape[-1]))
-        for expert, (start, end) in enumerate(zip(offsets, offsets[1:])):
-            if start < end:
-                output[start:end] = x[start:end] @ self.weight[expert]
-        return output
-
-
 class GroupedMLP(nn.Module):
-    def __init__(self, experts: int, hidden: int, ffn: int, *, quantized: bool = True):
+    def __init__(
+        self,
+        experts: int,
+        hidden: int,
+        ffn: int,
+        *,
+        quantized: bool = True,
+        projections: ViduProjections = ViduProjections(),
+    ):
         super().__init__()
         linear = GroupedW4A8Linear if quantized else GroupedBF16Linear
-        self.linear_fc1 = linear(experts, hidden, ffn)
-        self.linear_fc2 = linear(experts, ffn, hidden)
+        self.linear_fc1 = projections.grouped("linear_fc1", linear, experts, hidden, ffn)
+        self.linear_fc2 = projections.grouped("linear_fc2", linear, experts, ffn, hidden)
 
     def forward(self, x: Tensor, routing: ExpertRouting) -> Tensor:
         hidden = self.linear_fc1(x, routing, gather=True)
@@ -951,15 +981,23 @@ class GroupedMLP(nn.Module):
 
 
 class MLP(nn.Module):
-    def __init__(self, hidden: int, ffn: int, tp_group=None, *, quantized: bool = True):
+    def __init__(
+        self,
+        hidden: int,
+        ffn: int,
+        tp_group=None,
+        *,
+        quantized: bool = True,
+        projections: ViduProjections = ViduProjections(),
+    ):
         super().__init__()
         self.tp_group = tp_group
         if tp_group is not None:
             size = dist.get_world_size(tp_group)
             ffn = _local_ffn_width(ffn, size, quantized)
         linear = W4A8Linear if quantized else nn.Linear
-        self.linear_fc1 = linear(hidden, ffn, bias=False, dtype=torch.bfloat16)
-        self.linear_fc2 = linear(ffn, hidden, bias=False, dtype=torch.bfloat16)
+        self.linear_fc1 = projections.linear("linear_fc1", linear, hidden, ffn, dtype=torch.bfloat16)
+        self.linear_fc2 = projections.linear("linear_fc2", linear, ffn, hidden, dtype=torch.bfloat16)
         if tp_group is not None:
             self.linear_fc1.tp_partition, self.linear_fc2.tp_partition = "column", "row"
 
@@ -988,6 +1026,7 @@ class MoEAttention(nn.Module):
         last: bool,
         tp_group=None,
         quantized: bool = True,
+        projections: ViduProjections = ViduProjections(),
     ):
         super().__init__()
         self.tp_group = tp_group
@@ -1008,16 +1047,17 @@ class MoEAttention(nn.Module):
             )
         )
         linear = W4A8Linear if quantized else nn.Linear
-        self.x_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
-        self.x_proj = linear(hidden, hidden, bias=False, dtype=torch.bfloat16)
-        self.c_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
+        self.x_qkv = projections.linear("x_qkv", linear, hidden, 3 * hidden // size, dtype=torch.bfloat16)
+        self.x_proj = projections.linear("x_proj", linear, hidden, hidden, dtype=torch.bfloat16)
+        self.c_qkv = projections.linear("c_qkv", linear, hidden, 3 * hidden // size, dtype=torch.bfloat16)
         self.c_proj = (
             None
             if last
-            else linear(
+            else projections.linear(
+                "c_proj",
+                linear,
                 hidden // size if avatar else hidden,
                 hidden,
-                bias=False,
                 dtype=torch.bfloat16,
             )
         )
@@ -1030,8 +1070,8 @@ class MoEAttention(nn.Module):
             RMSNorm(self.head_dim),
         )
         if avatar:
-            self.a_qkv = linear(hidden, 3 * hidden // size, bias=False, dtype=torch.bfloat16)
-            self.a_proj = linear(hidden // size, hidden, bias=False, dtype=torch.bfloat16)
+            self.a_qkv = projections.linear("a_qkv", linear, hidden, 3 * hidden // size, dtype=torch.bfloat16)
+            self.a_proj = projections.linear("a_proj", linear, hidden // size, hidden, dtype=torch.bfloat16)
             self.a_q_layernorm, self.a_k_layernorm = (
                 RMSNorm(self.head_dim),
                 RMSNorm(self.head_dim),
@@ -1276,6 +1316,9 @@ class MoEBlock(ViduS3BackboneBlock):
         last: bool,
         tp_group=None,
         quantized: bool = True,
+        moe_parallel_mode: str = "tp",
+        moe_backend: str = "native",
+        projections: ViduProjections = ViduProjections(),
     ):
         super().__init__()
         self.last = last
@@ -1293,9 +1336,12 @@ class MoEBlock(ViduS3BackboneBlock):
             last=last,
             tp_group=tp_group,
             quantized=quantized,
+            projections=projections.child("self_attention"),
         )
         if first:
-            self.x_mlp = MLP(hidden, ffn, tp_group if avatar else None, quantized=quantized)
+            self.x_mlp = MLP(
+                hidden, ffn, tp_group if avatar else None, quantized=quantized, projections=projections.child("x_mlp")
+            )
         else:
             self.x_mlp = MoE(
                 hidden,
@@ -1304,11 +1350,20 @@ class MoEBlock(ViduS3BackboneBlock):
                 top_k,
                 tp_group,
                 quantized=quantized,
+                parallel_mode=moe_parallel_mode,
+                moe_backend=moe_backend,
+                projections=projections.child("x_mlp"),
             )
-        self.c_mlp = None if last else MLP(hidden, condition_ffn, tp_group, quantized=quantized)
+        self.c_mlp = (
+            None
+            if last
+            else MLP(hidden, condition_ffn, tp_group, quantized=quantized, projections=projections.child("c_mlp"))
+        )
         self.a_adamod = AdaLN(hidden, dtype=torch.bfloat16) if avatar else None
         if avatar:
-            self.a_mlp = MLP(hidden, condition_ffn, tp_group, quantized=quantized)
+            self.a_mlp = MLP(
+                hidden, condition_ffn, tp_group, quantized=quantized, projections=projections.child("a_mlp")
+            )
 
     def precompute_adaln(self, times: tuple[Tensor, ...]) -> None:
         # Each GEMM keeps its single-timestep row shape; tables are runtime activations.

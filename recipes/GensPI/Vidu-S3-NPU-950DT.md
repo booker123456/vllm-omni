@@ -29,6 +29,90 @@ and [prepare a local Vidu S3 snapshot](./Vidu-S3-Ascend.md#prepare-a-local-snaps
 for the task and size you want to serve. The commands below use the quantized
 checkpoints.
 
+## Online MXFP8 quantization
+
+To quantize the BF16 backbone at load time, add this block to the Vidu
+stage in a copy of the Mini or Pro deployment YAML:
+
+```yaml
+engine_extras:
+  diffusion_quantization_config:
+    transformer:
+      method: mxfp8
+```
+
+This selects `<variant>/backbone/bf16/` for both Avatar and Editing.
+`mxfp8` quantizes the attention and dense MLP projections and the Pro
+routed experts. The refiner uses its configured checkpoint precision
+(INT8 by default). For offline inference, pass
+`quantization_config={"transformer": {"method": "mxfp8"}}` to `Omni`.
+
+### Online MXFP8 for the refiner
+
+To convert the released W8A8 refiner on Ascend 950DT, set the `refiner`
+component explicitly. The following configuration enables both components.
+Omit `transformer` to quantize only the refiner.
+
+```yaml
+engine_extras:
+  diffusion_quantization_config:
+    transformer:
+      method: mxfp8
+    refiner:
+      method: mxfp8
+```
+
+For offline inference with only the refiner converted, pass
+`quantization_config={"refiner": {"method": "mxfp8"}}` to `Omni`.
+Keep `refiner_precision` at its default `int8`. The loader reads
+`refiner/<task>/quantized/`, applies the original FP32 scale to each group
+of 64 or 128 INT8 weights, then passes one BF16 matrix at a time to
+the online MXFP8 loader. This adds work at model load and leaves the
+checkpoint files unchanged. Activations are quantized at inference time.
+
+Only the W8A8 attention and MLP projections are converted. The upscaler,
+embeddings and modulation layers retain their original precision. A global
+MXFP8 setting or a `transformer` entry alone leaves the refiner unchanged.
+A serialized MXFP8 refiner and a BF16 source refiner are unsupported for
+this conversion.
+
+## MindIE-SD FusedMoE for Pro
+
+Avatar Pro and Editing Pro keep TP4 for attention and the text encoder.
+The default TP expert backend is native and does not require MindIE-SD.
+To use [MindIE-SD with non-gated GELU support](https://gitcode.com/Ascend/MindIE-SD/merge_requests/1108)
+on four Ascend devices, install it and update the Pro stage as follows:
+
+```yaml
+tensor_parallel_size: 4
+model_config:
+  model_variant: avatar-pro
+  moe_parallel_mode: tp
+  moe_backend: fused
+  backbone_precision: bf16
+```
+
+Use `editing-pro` for Editing. TP keeps all experts on each rank and splits
+their intermediate width four ways. For EP, change `moe_parallel_mode` to
+`ep`. EP defaults to `fused` when `moe_backend` is omitted. Each
+rank loads one quarter of the experts and joins their four FFN shards.
+
+The NPU platform selects the implementation through `additional_config.fused_moe.backend`.
+Keep the default `mindiesd` for these pre-routed weights. A backend without
+support for local weights raises an error before checkpoint loading.
+
+Both MindIE-SD modes select BF16 source weights by default and reject W4A8.
+They reuse Vidu's top-k scores and perform the output reduction once.
+
+BF16 uses the same MindIE-SD interface on Ascend NPUs. The 910B4 (A2)
+recipe uses native W4A8 experts by default. BF16 on 910B4 still needs
+four-device validation with the full checkpoint. Online MXFP8 requires A5.
+
+TP and EP use the same online MXFP8 layer selection for attention, dense
+projections and routed experts. Use `transformer.ignored_layers` in the
+quantization config to exclude projections by name. Keep both expert
+projections at the same precision. Both layouts use exact non-gated GELU.
+
 ## Start the server
 
 Run one of the following commands from the repository root. Replace
