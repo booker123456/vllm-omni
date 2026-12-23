@@ -495,7 +495,12 @@ def avatar_history_norm_rope(
     identity: Tensor,
 ) -> tuple[Tensor, Tensor]:
     """Recompute both history keys from pre-norm K. Only video receives the identity embedding."""
-    if video.device.type == "npu":
+    from vllm_omni.diffusion.layers.fused_qk_norm_rope import (
+        fused_pro_rmsnorm_grouped_rope,
+        get_pro_single_stream_rope,
+    )
+
+    if video.device.type == "npu" and get_pro_single_stream_rope() is None:
         from vllm_omni.platforms.npu.models import vidu_s3
 
         result = vidu_s3.fused_history_norm_rope(
@@ -504,8 +509,13 @@ def avatar_history_norm_rope(
         if result is not None:
             return result
     return (
-        apply_rotary(video, video_phases, norm_weight=video_weight, apply_norm=True, norm_bf16_gain=True) + identity,
-        apply_rotary(audio, audio_phases, norm_weight=audio_weight, apply_norm=True, norm_bf16_gain=True),
+        fused_pro_rmsnorm_grouped_rope(
+            video, video_weight, video_phases.cos, video_phases.sin, widths=video_phases.widths
+        )
+        + identity,
+        fused_pro_rmsnorm_grouped_rope(
+            audio, audio_weight, audio_phases.cos, audio_phases.sin, widths=audio_phases.widths
+        ),
     )
 
 

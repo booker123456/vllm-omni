@@ -223,7 +223,7 @@ Warm up both residual and non-residual calls before measuring latency.
 ### Fused QKV normalization and RoPE
 
 Set `VLLM_OMNI_VIDU_S3_CANNBOT_NORM_ROPE=1` to fuse Q/K RMSNorm and
-RoPE in Mini and Pro independently of the W8A8 switch. Warm up each shape before
+RoPE in Mini and the refiner independently of the W8A8 switch. Warm up each shape before
 timing or capturing a graph. The kernel consumes contiguous BF16
 `[tokens, local_heads, 3, 128]` QKV, BF16 gains and FP32 phase tables.
 It pairs channels separately within the video groups (32, 48, 48).
@@ -231,14 +231,19 @@ Audio rotates only the first 32 channels. The refiner uses this path for
 batch size one and keeps FP32 through the rotation. Unsupported layouts,
 other devices and separate segment rotations use the default path.
 
-The kernel also writes V and the backbone history key. Pro Avatar saves
-the original K. Mini and Pro Editing save the normalized K before rotation.
-For Avatar Pro, the same switch also enables a separate fused kernel for
-the cached video and audio keys. It reads both raw keys, normalizes and
-rotates them, and adds the identity embedding to the video result only.
-The cache remains unchanged. Sink selection stays outside the kernel.
+The Pro backbone uses [MindIE-SD Eagle V2](https://gitcode.com/Ascend/MindIE-SD/merge_requests/1195)
+for packed video and audio QKV on 950DT, independently of the DSL switches.
+It requires the `rotary_dim` API in both the wrapper and the native operator.
+Incompatible builds use the model's rotary implementation. Mini saves normalized
+K before rotation. Pro Avatar saves raw K, while Pro Editing keeps rotated
+sink keys and normalized rolling keys.
 
-For any positive video token count and 8 or 32 local heads, the backbone uses
+Avatar Pro prefers the optional `single_stream_pro_rmsnorm_grouped_rope`
+for history. When that entry point is absent, the DSL switch above enables
+paired history processing. Only video receives the identity embedding.
+The history kernel leaves the raw keys unchanged.
+
+For any positive video token count and 8 or 32 local heads, the Mini backbone uses
 `cannbotdsl.export_device` to compile the same kernel for the input shape.
 The process caches up to 32 launchers keyed by token count, local head count,
 Pro and raw-key flags, and vector core count. A cache miss requires `bisheng`
