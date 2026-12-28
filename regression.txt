@@ -1,0 +1,40 @@
+Prior MoE logic (identical in 281fec312 and 3db0c3789) with the new test cases
+Fixed implementation: 0273b1808
+Selected results (test paths normalized for pytest -c /dev/null)
+
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[tp-True] FAILED [  7%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[tp-False] FAILED [ 14%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[ep-True] FAILED [ 21%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[ep-False] FAILED [ 28%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change0-renormalize=False] FAILED [ 35%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change1-tp_size] FAILED   [ 42%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change2-dp_size] FAILED   [ 50%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change3-pcp_size] FAILED  [ 57%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change4-process group] FAILED [ 64%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change5-evenly partitioned] FAILED [ 71%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change6-evenly partitioned] FAILED [ 78%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change7-FC1/FC2 shapes] FAILED [ 85%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change8-FC1/FC2 shapes] FAILED [ 92%]
+prior.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change9-FC1/FC2 shapes] FAILED [100%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[tp-True] PASSED [  2%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[tp-False] PASSED [  2%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[ep-True] PASSED [  2%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_mindiesd_reuses_routes_and_reduces_once[ep-False] PASSED [  2%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change0-renormalize=False] PASSED [  6%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change1-tp_size] PASSED   [  6%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change2-dp_size] PASSED   [  6%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change3-pcp_size] PASSED  [  6%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change4-process group] PASSED [  6%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change5-evenly partitioned] PASSED [  7%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change6-evenly partitioned] PASSED [  7%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change7-FC1/FC2 shapes] PASSED [  7%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change8-FC1/FC2 shapes] PASSED [  7%]
+fixed.log:tests/diffusion/models/vidu_s3/test_mindiesd_moe.py::test_local_expert_contract[change9-FC1/FC2 shapes] PASSED [  8%]
+
+prior PYTEST_EXIT= 1
+================ 14 failed, 28 deselected, 6 warnings in 13.43s ================
+fixed PYTEST_EXIT= 0
+SKIPPED [1] tests/diffusion/quantization/test_ascend_online_moe.py:159: int8 packing requires (<AscendDeviceType.A2: 0>, <AscendDeviceType.A3: 1>)
+================= 446 passed, 1 skipped, 27 warnings in 28.33s =================
+kernels PYTEST_EXIT= 0
+=============== 11 passed, 57 deselected, 18 warnings in 23.67s ================

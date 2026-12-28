@@ -1,0 +1,109 @@
+{
+  "config_hash": "e91269e1d71258729eb86f8ee6bdf4728a8d20b73cfeb0c34a4625aa06cc46c3",
+  "source_loaded": true,
+  "grants": 1,
+  "ready_count": 1,
+  "released": true,
+  "requests": [
+    {
+      "request": "first",
+      "sessions": [
+        "ca440350dee03798678a9e8a7ef1c845809651684f74bc7f93d54d31fcad5476"
+      ],
+      "done": true,
+      "chunk_count": 20,
+      "timeline": [
+        "[chunk 001] kind=media bytes=1108088 frames=13 generation_chunk=0 active_interactions=[] elapsed=9.59s total_bytes=1108088 total_frames=0 total_elapsed=9.59s",
+        "[chunk 002] kind=media bytes=1186448 frames=12 generation_chunk=1 active_interactions=[] elapsed=5.16s total_bytes=2294536 total_frames=10 total_elapsed=14.75s",
+        "[chunk 003] kind=media bytes=1153437 frames=12 generation_chunk=2 active_interactions=[] elapsed=5.18s total_bytes=3447973 total_frames=23 total_elapsed=19.93s",
+        "[chunk 004] kind=media bytes=897802 frames=12 generation_chunk=3 active_interactions=[] elapsed=5.14s total_bytes=4345775 total_frames=36 total_elapsed=25.07s",
+        "[chunk 005] kind=media bytes=1203156 frames=12 generation_chunk=4 active_interactions=[] elapsed=5.12s total_bytes=5548931 total_frames=46 total_elapsed=30.19s",
+        "[chunk 006] kind=media bytes=1193173 frames=12 generation_chunk=5 active_interactions=[] elapsed=5.15s total_bytes=6742104 total_frames=59 total_elapsed=35.33s",
+        "[chunk 007] kind=media bytes=902695 frames=12 generation_chunk=6 active_interactions=[] elapsed=5.14s total_bytes=7644799 total_frames=72 total_elapsed=40.48s",
+        "[chunk 008] kind=media bytes=1038307 frames=12 generation_chunk=7 active_interactions=[] elapsed=5.13s total_bytes=8683106 total_frames=82 total_elapsed=45.60s",
+        "[chunk 009] kind=media bytes=1018624 frames=12 generation_chunk=8 active_interactions=[] elapsed=5.16s total_bytes=9701730 total_frames=95 total_elapsed=50.76s",
+        "[chunk 010] kind=media bytes=804636 frames=12 generation_chunk=9 active_interactions=[] elapsed=5.14s total_bytes=10506366 total_frames=108 total_elapsed=55.91s",
+        "[chunk 011] kind=media bytes=1015254 frames=12 generation_chunk=10 active_interactions=[] elapsed=5.12s total_bytes=11521620 total_frames=118 total_elapsed=61.03s",
+        "[chunk 012] kind=media bytes=959388 frames=12 generation_chunk=11 active_interactions=[] elapsed=5.13s total_bytes=12481008 total_frames=131 total_elapsed=66.16s",
+        "[chunk 013] kind=media bytes=863021 frames=12 generation_chunk=12 active_interactions=[] elapsed=5.16s total_bytes=13344029 total_frames=143 total_elapsed=71.32s",
+        "[chunk 014] kind=media bytes=969981 frames=12 generation_chunk=13 active_interactions=[] elapsed=5.14s total_bytes=14314010 total_frames=154 total_elapsed=76.46s",
+        "[chunk 015] kind=media bytes=1055027 frames=12 generation_chunk=14 active_interactions=[] elapsed=5.15s total_bytes=15369037 total_frames=166 total_elapsed=81.61s",
+        "[chunk 016] kind=media bytes=877147 frames=12 generation_chunk=15 active_interactions=[] elapsed=5.18s total_bytes=16246184 total_frames=179 total_elapsed=86.79s",
+        "[chunk 017] kind=media bytes=1085624 frames=12 generation_chunk=16 active_interactions=[] elapsed=5.15s total_bytes=17331808 total_frames=189 total_elapsed=91.95s",
+        "[chunk 018] kind=media bytes=1067136 frames=12 generation_chunk=17 active_interactions=[] elapsed=5.17s total_bytes=18398944 total_frames=202 total_elapsed=97.12s",
+        "[chunk 019] kind=media bytes=1074525 frames=12 generation_chunk=18 active_interactions=[] elapsed=5.18s total_bytes=19473469 total_frames=215 total_elapsed=102.30s",
+        "[chunk 020] kind=media bytes=785007 frames=12 generation_chunk=19 active_interactions=[] elapsed=5.17s total_bytes=20258476 total_frames=228 total_elapsed=107.47s"
+      ],
+      "job": "mx2_ep",
+      "ready_s": 112.02407245989889,
+      "client_wall_s": 107.83998710010201,
+      "bytes": 20467392,
+      "shape": [
+        1376,
+        768,
+        3
+      ],
+      "count": 241,
+      "min_std": 57.43244741495138,
+      "min_mean": 128.34868201913758,
+      "max_mean": 135.6236193753028,
+      "black": 0,
+      "sha256_rgb": "6d76800db1454e58fd46c6512aeb0d031f72469879e8eb8376b8c32feda00b2a",
+      "audio_samples": 483024,
+      "audio_rate": 48000,
+      "fps": 24,
+      "preview_bytes": 220603,
+      "preview_sha256": "2736adad599b3e2d1189acea4cf97cbbe50066069eb2b3ad7eb566c388296107"
+    },
+    {
+      "request": "second",
+      "sessions": [
+        "7c41dbf8c1ff270a521cd30c8c7b68b2cf4951be915b0188ee1c69b7200099c2"
+      ],
+      "done": true,
+      "chunk_count": 20,
+      "timeline": [
+        "[chunk 001] kind=media bytes=1081646 frames=13 generation_chunk=0 active_interactions=[] elapsed=5.96s total_bytes=1081646 total_frames=0 total_elapsed=5.96s",
+        "[chunk 002] kind=media bytes=1196061 frames=12 generation_chunk=1 active_interactions=[] elapsed=5.17s total_bytes=2277707 total_frames=10 total_elapsed=11.13s",
+        "[chunk 003] kind=media bytes=1103250 frames=12 generation_chunk=2 active_interactions=[] elapsed=5.19s total_bytes=3380957 total_frames=23 total_elapsed=16.32s",
+        "[chunk 004] kind=media bytes=845955 frames=12 generation_chunk=3 active_interactions=[] elapsed=5.19s total_bytes=4226912 total_frames=36 total_elapsed=21.51s",
+        "[chunk 005] kind=media bytes=1142115 frames=12 generation_chunk=4 active_interactions=[] elapsed=5.19s total_bytes=5369027 total_frames=46 total_elapsed=26.70s",
+        "[chunk 006] kind=media bytes=1145105 frames=12 generation_chunk=5 active_interactions=[] elapsed=5.18s total_bytes=6514132 total_frames=59 total_elapsed=31.88s",
+        "[chunk 007] kind=media bytes=875652 frames=12 generation_chunk=6 active_interactions=[] elapsed=5.18s total_bytes=7389784 total_frames=72 total_elapsed=37.06s",
+        "[chunk 008] kind=media bytes=1003070 frames=12 generation_chunk=7 active_interactions=[] elapsed=5.20s total_bytes=8392854 total_frames=82 total_elapsed=42.25s",
+        "[chunk 009] kind=media bytes=1023571 frames=12 generation_chunk=8 active_interactions=[] elapsed=5.17s total_bytes=9416425 total_frames=95 total_elapsed=47.42s",
+        "[chunk 010] kind=media bytes=826952 frames=12 generation_chunk=9 active_interactions=[] elapsed=5.21s total_bytes=10243377 total_frames=108 total_elapsed=52.64s",
+        "[chunk 011] kind=media bytes=1037155 frames=12 generation_chunk=10 active_interactions=[] elapsed=5.18s total_bytes=11280532 total_frames=118 total_elapsed=57.82s",
+        "[chunk 012] kind=media bytes=987950 frames=12 generation_chunk=11 active_interactions=[] elapsed=5.22s total_bytes=12268482 total_frames=131 total_elapsed=63.04s",
+        "[chunk 013] kind=media bytes=898960 frames=12 generation_chunk=12 active_interactions=[] elapsed=5.20s total_bytes=13167442 total_frames=143 total_elapsed=68.24s",
+        "[chunk 014] kind=media bytes=1004448 frames=12 generation_chunk=13 active_interactions=[] elapsed=5.21s total_bytes=14171890 total_frames=154 total_elapsed=73.44s",
+        "[chunk 015] kind=media bytes=1156426 frames=12 generation_chunk=14 active_interactions=[] elapsed=5.18s total_bytes=15328316 total_frames=166 total_elapsed=78.62s",
+        "[chunk 016] kind=media bytes=908584 frames=12 generation_chunk=15 active_interactions=[] elapsed=5.25s total_bytes=16236900 total_frames=179 total_elapsed=83.87s",
+        "[chunk 017] kind=media bytes=1142957 frames=12 generation_chunk=16 active_interactions=[] elapsed=5.31s total_bytes=17379857 total_frames=189 total_elapsed=89.18s",
+        "[chunk 018] kind=media bytes=1119688 frames=12 generation_chunk=17 active_interactions=[] elapsed=5.30s total_bytes=18499545 total_frames=202 total_elapsed=94.48s",
+        "[chunk 019] kind=media bytes=1101283 frames=12 generation_chunk=18 active_interactions=[] elapsed=5.19s total_bytes=19600828 total_frames=215 total_elapsed=99.67s",
+        "[chunk 020] kind=media bytes=840851 frames=12 generation_chunk=19 active_interactions=[] elapsed=5.13s total_bytes=20441679 total_frames=228 total_elapsed=104.80s"
+      ],
+      "job": "mx2_ep",
+      "ready_s": 112.02407245989889,
+      "client_wall_s": 105.13465940020978,
+      "bytes": 20672790,
+      "shape": [
+        1376,
+        768,
+        3
+      ],
+      "count": 241,
+      "min_std": 57.63391640000282,
+      "min_mean": 128.69063629229248,
+      "max_mean": 136.26213101330345,
+      "black": 0,
+      "sha256_rgb": "190ddb1bbf831eeaedf7f96646648b2d30d7ea320e123e2392dc0284e619fdb2",
+      "audio_samples": 483024,
+      "audio_rate": 48000,
+      "fps": 24,
+      "preview_bytes": 223129,
+      "preview_sha256": "d24ac13edca23cfb4ce4c13151ea24692f6e9267de034fdd26b7cc599f5839aa"
+    }
+  ]
+}
