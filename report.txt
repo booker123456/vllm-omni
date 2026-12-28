@@ -1,0 +1,52 @@
+first x_qkv 4128 0.1685905 0.1672395 0.80135 0
+first x_proj 4128 0.0655285 0.0660025 -0.7233494 0
+first tp_native 4128 3.931823 3.79137 3.572211 0
+first tp_fused 4128 2.19222 2.06743 5.692403 2.98991e-07
+first x_qkv 16512 0.7828405 0.7783265 0.5766181 0
+first x_proj 16512 0.214848 0.214912 -0.0297885 0
+first tp_native 16512 15.05351 14.86164 1.27458 0
+first tp_fused 16512 7.494902 7.323041 2.293039 0
+first ep_fused 4128 2.625568 2.549056 2.914112 0
+first ep_fused 16512 9.021851 8.934926 0.9634941 0
+layer x_qkv 4128 0.1688105 0.167294 0.8983446 0
+layer x_proj 4128 0.06504 0.0657435 -1.081642 0
+layer tp_native 4128 3.946587 3.811611 3.420069 0
+layer tp_fused 4128 2.194528 2.075772 5.41146 2.674256e-07
+layer x_qkv 16512 0.798361 0.7656305 4.099712 0
+layer x_proj 16512 0.214923 0.2159155 -0.4617933 0
+layer tp_native 16512 15.05602 14.89055 1.099029 0
+layer tp_fused 16512 7.508325 7.360317 1.971252 0
+layer ep_fused 4128 2.625631 2.551019 2.841679 0
+layer ep_fused 16512 9.035143 8.942756 1.022529 6.649412e-08
+backbone tp_fused 4128 162.6453 163.8332 -0.7303623 0.2097194
+backbone tp_fused 16512 454.9142 453.2391 0.3682123 0.09283625
+backbone tp_native 4128 198.0569 195.8368 1.120915 0
+backbone tp_native 16512 661.7941 661.0579 0.1112431 0
+backbone ep_fused 4128 165.4921 163.8689 0.9808326 0.132756
+backbone ep_fused 16512 464.1472 463.9629 0.03969646 0.02670316
+ep-control-nd-16512.f32 sample differences 0 sample rel L2 0
+ep-control-nd-4128.f32 sample differences 0 sample rel L2 0
+ep-fused-nd-16512-0.f32 sample differences 235 sample rel L2 0.0289167
+ep-fused-nd-16512-11.f32 sample differences 245 sample rel L2 0.03237
+ep-fused-nd-4128-0.f32 sample differences 254 sample rel L2 0.168704
+ep-fused-nd-4128-11.f32 sample differences 0 sample rel L2 0
+ep_fused-nd-16512.bf16 sample differences 0 sample rel L2 0
+ep_fused-nd-4128.bf16 sample differences 0 sample rel L2 0
+tp-control-nd-16512.f32 sample differences 0 sample rel L2 0
+tp-control-nd-4128.f32 sample differences 0 sample rel L2 0
+tp-fused-nd-16512-0.f32 sample differences 252 sample rel L2 0.105853
+tp-fused-nd-16512-11.f32 sample differences 251 sample rel L2 0.11118
+tp-fused-nd-4128-0.f32 sample differences 252 sample rel L2 0.267586
+tp-fused-nd-4128-11.f32 sample differences 253 sample rel L2 0.221563
+tp-native-nd-16512-0.f32 sample differences 0 sample rel L2 0
+tp-native-nd-16512-11.f32 sample differences 0 sample rel L2 0
+tp-native-nd-4128-0.f32 sample differences 0 sample rel L2 0
+tp-native-nd-4128-11.f32 sample differences 0 sample rel L2 0
+tp_fused-nd-16512.bf16 sample differences 0 sample rel L2 0
+tp_fused-nd-4128.bf16 sample differences 0 sample rel L2 0
+tp_native-nd-16512.bf16 sample differences 0 sample rel L2 0
+tp_native-nd-4128.bf16 sample differences 0 sample rel L2 0
+x_proj-nd-16512.bf16 sample differences 0 sample rel L2 0
+x_proj-nd-4128.bf16 sample differences 0 sample rel L2 0
+x_qkv-nd-16512.bf16 sample differences 0 sample rel L2 0
+x_qkv-nd-4128.bf16 sample differences 0 sample rel L2 0
