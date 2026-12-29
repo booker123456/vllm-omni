@@ -97,7 +97,16 @@ from .references import (
     split_groups,
 )
 from .sampler import Magi2EulerSchedule, denoise, latent_lengths, sample_noise
-from .weight_loading import Magi2WeightsMixin, build_base_transformer, resident_offload_plan, validate_base_weights
+from .weight_loading import (
+    MX_DESCRIPTION,
+    MX_INDEX,
+    Magi2WeightsMixin,
+    build_base_transformer,
+    load_mxfp_weights,
+    resident_offload_plan,
+    resolve_mxfp_bits,
+    validate_base_weights,
+)
 
 if TYPE_CHECKING:
     from vllm_omni.diffusion.attention.backends.rainfusion_attn import RainFusionConfig
@@ -181,6 +190,11 @@ def _resolve_checkpoint_root(model: str) -> str:
     missing = {
         relative: source for relative, source in _REQUIRED_CHECKPOINT_PATHS.items() if not (root / relative).is_file()
     }
+    for component in ("base", "text_encoder"):
+        if (root / component / MX_DESCRIPTION).is_file():
+            missing.pop(f"{component}/model.safetensors.index.json", None)
+            if not (root / component / MX_INDEX).is_file():
+                missing[f"{component}/{MX_INDEX}"] = "Provide the indexed ModelSlim export for " + component
     if missing:
         raise ValueError(
             f"Incomplete MAGI-2 checkpoint at {root}: missing "
@@ -532,6 +546,17 @@ class Magi2VideoPipeline(
         self._hsdp_dp = od_config.parallel_config.hsdp_data_parallel
         self.device_str = f"{current_omni_platform.device_type}:{torch.accelerator.current_device_index()}"
         self.checkpoint_root = _resolve_checkpoint_root(str(od_config.model))
+        base = Path(self.checkpoint_root) / MAGI2_TRANSFORMER_SUBFOLDER
+        self._offline_mx_bits = None
+        if (base / MX_DESCRIPTION).is_file():
+            if self._offload_plan.mmap_cache_bytes or self._offload_plan.retain_resident_storage:
+                raise ValueError("MAGI-2 offline MX cannot use the BF16 mmap cache or retained resident storage")
+            self._offline_mx_bits = resolve_mxfp_bits(base, od_config.quantization_config)
+            # Individual expert files and interleaved QKV are assembled before DLO stages a block.
+            self._offload_plan = replace(self._offload_plan, component_backing={"transformer": BackingKind.PINNED})
+            logger.info(
+                "MAGI-2 serialized MXFP%d routed experts, MXFP8 attention and shared experts", self._offline_mx_bits
+            )
         self.video_decoder_name = str(_pipeline_arg(od_config, "magi2_video_decoder", "turbo")).lower()
         if self.video_decoder_name not in _VIDEO_DECODERS:
             raise ValueError(f"magi2_video_decoder must be one of {_VIDEO_DECODERS}, got {self.video_decoder_name!r}")
@@ -609,6 +634,8 @@ class Magi2VideoPipeline(
             getattr(od_config, "diffusion_attention_config", None), deterministic=self.deterministic, window=window
         )
         config = _base_transformer_config(od_config)
+        if self._offline_mx_bits is not None:
+            config = replace(config, moe=replace(config.moe, offline_mx_bits=self._offline_mx_bits))
         config.validate()
         self.transformer = build_base_transformer(config, od_config)
         dense_patterns = _DENSE_WEIGHT_PATTERNS
@@ -653,7 +680,21 @@ class Magi2VideoPipeline(
             if self._encode_here:
                 from .text_encoder import Magi2TextEncoder
 
-                text_encoder = Magi2TextEncoder(str(root / "text_encoder"), dtype=torch.bfloat16)
+                text_path = root / "text_encoder"
+                if (text_path / MX_DESCRIPTION).is_file():
+                    from vllm_omni.quantization.component_config import ComponentQuantizationConfig
+
+                    # A global MXFP4 selection describes the routed experts. Both
+                    # exports contain a separately calibrated MXFP8 text encoder.
+                    requested = od_config.quantization_config
+                    text_config = (
+                        requested.resolve("text_encoder")
+                        if isinstance(requested, ComponentQuantizationConfig)
+                        else None
+                    )
+                    text_encoder = Magi2TextEncoder(str(text_path), dtype=torch.bfloat16, quant_config=text_config)
+                else:
+                    text_encoder = Magi2TextEncoder(str(text_path), dtype=torch.bfloat16)
                 if text_group is not None:
                     from vllm_omni.diffusion.distributed.text_encoder_tp import shard_text_encoder
 
@@ -748,10 +789,11 @@ class Magi2VideoPipeline(
                 yield name[len(prefix) :], tensor
 
         started = time.perf_counter()
-        loaded = self.transformer.load_weights(
-            stripped_weights(),
-            expert_checkpoint_dir=str(Path(self.checkpoint_root) / MAGI2_TRANSFORMER_SUBFOLDER),
-        )
+        base = Path(self.checkpoint_root) / MAGI2_TRANSFORMER_SUBFOLDER
+        if getattr(self, "_offline_mx_bits", None) is not None:
+            loaded = load_mxfp_weights(self.transformer, base, self._offline_mx_bits)
+        else:
+            loaded = self.transformer.load_weights(stripped_weights(), expert_checkpoint_dir=str(base))
         if self._moe_precision is not None:
             from .weight_loading import prepare_flashinfer_moe
 

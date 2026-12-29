@@ -3,7 +3,7 @@
 ## Summary
 
 Serve [SandAI MAGI-2 Base](https://huggingface.co/sand-ai/MAGI-2) with
-`Magi2BasePipeline`. One server handles [T2V](#online-t2v) from a prompt,
+`Magi2VideoPipeline`. One server handles [T2V](#online-t2v) from a prompt,
 [I2V](#online-i2v) from a first frame and [Ref2V](#online-ref2v) from
 ordered reference videos. Send one request at a time.
 
@@ -13,7 +13,7 @@ ordered reference videos. Send one request at a time.
 | Audio | 44.1 kHz stereo |
 | Sampling | 16 denoising steps, seed 42 |
 | Transformer | BF16 by default, [optional MX quantization](#quantization-config), eager execution, TP1, Ulysses 8 (USP8), MoE head parallelism 8 (HP8) |
-| Text encoder | Qwen3.5-27B with tensor parallelism across the same eight ranks (TP8) |
+| Text encoder | Qwen3.5-27B with TP8 for BF16 or TP1 for offline MXFP8 |
 | Video decoder | Turbo VAE with eight-way temporal tile parallelism (VAE8) |
 | Weight offload | Rank-local DLO, zero resident transformer layers, 16 GiB pinned cache per rank for BF16 only |
 
@@ -48,7 +48,7 @@ The eight-card A2 deployment has not been validated.
 Keep the image's CANN environment and matched PyTorch and `torch_npu`
 packages. Native BF16 grouped matmul (GMM) works without MindIE-SD.
 
-For MXFP8 experts and RainFusion on Ascend 950, install the latest
+For offline MX experts and RainFusion on Ascend 950, install a compatible
 MindIE-SD `dev` branch inside the serving container. Use the same Python
 environment as `vllm`, with Git, the CANN development environment and
 [MindIE-SD dependencies](https://gitcode.com/Ascend/MindIE-SD/blob/dev/docs/en/installation.md)
@@ -118,7 +118,7 @@ VLLM_OMNI_DLO_DP_WAVE_TIMEOUT=7200 \
 VLLM_OMNI_ASYNC_OUTPUT_TIMEOUT=7200 \
 vllm serve "$MODEL_PATH" \
   --omni \
-  --model-class-name Magi2BasePipeline \
+  --model-class-name Magi2VideoPipeline \
   --host 127.0.0.1 \
   --port 8000 \
   --max-num-seqs 1 \
@@ -140,15 +140,16 @@ vllm serve "$MODEL_PATH" \
   --stage-init-timeout 7200
 ```
 
-#### W8A8F8 with sparse attention
+#### Offline MX with sparse attention
 
-On Ascend 950, this command enables online MXFP8 for all experts and
-the QKV and output projections. Keep `--dtype bfloat16`. RainFusion uses
-`mix` precision independently of the weight quantization setting.
+On Ascend 950, set `MODEL_PATH` to a complete ModelSlim export. The loader
+detects [MXFP8 or mixed MXFP4/MXFP8](#quantization-config) from its metadata.
+Keep `--dtype bfloat16` for activations and use TP1 for the quantized text
+encoder. RainFusion precision is independent of the checkpoint format.
 
 ```bash
 cd "/path/to/vllm-omni"
-export MODEL_PATH="/path/to/MAGI-2-Dev"
+export MODEL_PATH="/path/to/MAGI-2-ModelSlim"
 
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
 VLLM_TARGET_DEVICE=npu \
@@ -159,19 +160,18 @@ VLLM_OMNI_DLO_DP_WAVE_TIMEOUT=7200 \
 VLLM_OMNI_ASYNC_OUTPUT_TIMEOUT=7200 \
 vllm serve "$MODEL_PATH" \
   --omni \
-  --model-class-name Magi2BasePipeline \
+  --model-class-name Magi2VideoPipeline \
   --host 127.0.0.1 \
   --port 8000 \
   --max-num-seqs 1 \
   --num-gpus 8 \
   --dtype bfloat16 \
-  --diffusion-quantization-config '{"transformer":{"method":"mxfp8"}}' \
   --diffusion-attention-config '{"default":{"backend":"RAINFUSION_ATTN","block_sparse":{"precision":"mix","sparsity":0.8,"dense_steps":[0,1,14,15]}}}' \
   --enforce-eager \
   --tensor-parallel-size 1 \
   --ulysses-degree 8 \
   --ring-degree 1 \
-  --text-encoder-tp-size 8 \
+  --text-encoder-tp-size 1 \
   --vae-patch-parallel-size 8 \
   --vae-parallel-mode tile \
   --vae-use-tiling \
@@ -184,35 +184,39 @@ vllm serve "$MODEL_PATH" \
 
 ### Quantization config
 
-The [BF16 command](#bf16) omits the quantization flag. The
-[MXFP8 command](#w8a8f8-with-sparse-attention) includes it. To change modes,
-use at most one `--diffusion-quantization-config` line per command.
-For MXFP8 and Mixed, keep rank-local DLO enabled and omit
-`magi2_dlo_cache_gib`. The checkpoint cache requires unquantized BF16 weights.
+Use the [BF16 command](#bf16) for an original checkpoint. For an
+[offline MX export](#offline-mx-with-sparse-attention), both `base/` and
+`text_encoder/` contain `quant_model_description.json`,
+`quant_model_weights.safetensors.index.json` and the indexed shards. Keep
+the tokenizer, processor, codecs and `base/audio_latent_stats.safetensors`.
 
-| Mode | Routed experts | Shared and modality experts, QKV and output projections |
-| --- | --- | --- |
-| BF16 (omit the flag) | BF16 | BF16 |
-| MXFP8 | MXFP8 | MXFP8 |
-| Mixed | MXFP4 | MXFP8 |
+| Export | Routed experts | Shared and modality experts, attention QKV and output, text projections | MindIE-SD D512 operator |
+| --- | --- | --- | --- |
+| W8A8 | MXFP8 | MXFP8 | `local_moe_ffn_w8a8_d512` |
+| Mixed W4A4 and W8A8 | MXFP4 | MXFP8 | `local_moe_ffn_mixed_w4a4_w8a8_d512` |
 
-Use **MXFP8** for all experts and both attention projections.
+The loader preserves packed weights and E8M0 scales (one per 32 input
+channels). Router weights stay FP32 and split and merge projections stay
+BF16. Each rank needs the two-stage MindIE-SD MHMoE API and the matching
+D512 operator. Startup fails if a rank cannot use the requested format.
+
+Omit `--diffusion-quantization-config` for automatic detection. To check
+the expected format explicitly, add the matching line to the offline
+command. For W8A8 use
 
 ```bash
   --diffusion-quantization-config '{"transformer":{"method":"mxfp8"}}' \
 ```
 
-Use **mixed precision** to run only the routed experts in MXFP4.
+For mixed precision use
 
 ```bash
   --diffusion-quantization-config '{"transformer":{"method":"mxfp4"},"transformer.shared_experts":{"method":"mxfp8"}}' \
 ```
 
-The flag sets `quantization_config` at startup. `transformer` sets the
-default format for the modules in the table. The mixed configuration
-overrides `transformer.shared_experts` for both shared expert types and
-the two projections (`linear_qkv` and `linear_proj`). Router weights stay
-FP32, and Split/Merge stay BF16.
+Keep rank-local DLO with `--dlo-no-use-allgather` and budget pinned
+host memory for the full local shard. Omit `magi2_dlo_cache_gib` and
+`magi2_dlo_retain_resident`. Disable weight broadcast, HSDP and LoRA.
 
 ### Optional MoE chunking
 
@@ -240,7 +244,7 @@ For MXFP8 and Mixed, add only the chunk limit.
 ### Optional RainFusion attention
 
 RainFusion uses block-sparse attention to reduce computation during denoising.
-The [MXFP8 command](#w8a8f8-with-sparse-attention) already includes this option.
+The [offline MX command](#offline-mx-with-sparse-attention) already includes this option.
 
 ```bash
 --diffusion-attention-config '{"default":{"backend":"RAINFUSION_ATTN","block_sparse":{"precision":"mix","sparsity":0.8,"dense_steps":[0,1,14,15]}}}'

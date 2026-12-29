@@ -22,11 +22,23 @@ from ..native.mh_moe import (
 from ..native.mh_moe import swiglu7_pair
 
 if TYPE_CHECKING:
-    from ...modeling import ForwardContext, Magi2MoELayer, Magi2MultiHeadMoE, Magi2Transformer
+    from ...modeling import (
+        ForwardContext,
+        Magi2GroupedLinear,
+        Magi2MoELayer,
+        Magi2MultiHeadMoE,
+        Magi2Transformer,
+    )
 
 logger = logging.getLogger(__name__)
 
 _GMM_GROUPS_PER_CALL = 1024
+_RoutedWeight = torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+_MHMOE_D512_OPS = {
+    None: ("local_moe_ffn_bf16", "aclnnLocalMoeFfnBf16D512"),
+    4: ("local_moe_ffn_mixed_w4a4_w8a8", "aclnnLocalMoeFfnMixedW4a4W8a8D512"),
+    8: ("local_moe_ffn_w8a8", "aclnnLocalMoeFfnW8a8D512"),
+}
 
 
 def _group_tokens(
@@ -207,10 +219,10 @@ def _routed_experts_chunk(moe: Magi2MultiHeadMoE, x: torch.Tensor) -> torch.Tens
     )
 
 
-def _mhmoe_available() -> bool:
+def _mhmoe_available(offline_mx_bits: int | None = None) -> bool:
     """Probe the two-stage API and the D512 operator before any HP exchange."""
     try:
-        if not is_a5():
+        if not is_a5() or offline_mx_bits not in _MHMOE_D512_OPS:
             return False
         from mindiesd import fused_mhmoe as mindiesd_fused_mhmoe
         from mindiesd import prepare_mhmoe_weights
@@ -219,7 +231,7 @@ def _mhmoe_available() -> bool:
         return (
             callable(prepare_mhmoe_weights)
             and callable(mindiesd_fused_mhmoe)
-            and is_op_backend_available("local_moe_ffn_bf16", "aclnnLocalMoeFfnBf16D512")
+            and is_op_backend_available(*_MHMOE_D512_OPS[offline_mx_bits])
         )
     except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         logger.debug("MindIE-SD MHMoE is unavailable: %s", exc)
@@ -239,6 +251,13 @@ def enable_mhmoe_if_available(transformer: Magi2Transformer) -> None:
     # SD constructs its own contiguous HP group in global rank order. With TP=1
     # this must match the entire SP group that owns the local expert banks.
     group = moe.ep_group
+    # Agree on the weight format before checking availability. A failed vote
+    # can fall back on BF16 ranks but would leave MX ranks unable to continue.
+    mode = "online_fp8" if (moe.online_fp8 or moe.online_mxfp8) else moe.offline_mx_bits
+    if group.world_size > 1 and not any(
+        agree_enabled(group, mode == choice) for choice in (*_MHMOE_D512_OPS, "online_fp8")
+    ):
+        raise ValueError("MAGI-2 HP ranks disagree on MHMoE precision")
     same_layout = group.world_size == 1 or (
         dist.is_initialized() and dist.get_world_size() == group.world_size and dist.get_rank() == group.rank
     )
@@ -249,14 +268,19 @@ def enable_mhmoe_if_available(transformer: Magi2Transformer) -> None:
         and not moe.copy_engine
         and (moe.chunk_rows == 0 or moe.chunk_rows >= group.world_size)
         and not (moe.online_fp8 or moe.online_mxfp8)
-        # LocalMoeFfnBf16D512 checks heads and experts per head separately.
+        # Each D512 operator checks heads and experts per head separately.
         and moe.local_heads <= 13
         and moe.num_experts <= 256
         and moe.supports_npu_experts()
-        and _mhmoe_available()
+        and _mhmoe_available(moe.offline_mx_bits)
     )
     # The fused and native paths use different collective sequences.
     enabled = agree_enabled(group, eligible)
+    if moe.offline_mx_bits is not None and not enabled:
+        raise RuntimeError(
+            f"MAGI-2 offline MXFP{moe.offline_mx_bits} requires the matching MindIE-SD D512 MHMoE kernel "
+            "and a compatible head-parallel layout on every rank. Native BF16 experts cannot use packed MX weights."
+        )
     for layer in layers:
         layer.use_mhmoe = enabled
     logger.info("MAGI-2 MoE backend: %s", "MindIE-SD MHMoE" if enabled else "native")
@@ -267,8 +291,39 @@ def _group_sizes(sizes: list[int], start: int, stop: int) -> tuple[int, ...]:
     return tuple(max(0, min(stop, end) - max(start, end - size)) for end, size in zip(accumulate(sizes), sizes))
 
 
+def _routed_weights(moe: Magi2MultiHeadMoE) -> tuple[_RoutedWeight, _RoutedWeight, _RoutedWeight]:
+    if moe.offline_mx_bits is None:
+        gate, up = (w.transpose(1, 2).contiguous() for w in moe.W_gate_up.chunk(2, dim=1))
+        return gate, up, moe.W_down.transpose(1, 2).contiguous()
+
+    # SD infers MXFP4 vs MXFP8 from the byte width of K relative to K/32 scales.
+    # The loader stores each complete bank contiguously, including its scales.
+    gate, up = moe.W_gate_up.view(torch.uint8).unbind(0)
+    gate_scale, up_scale = moe.W_gate_up_scale.unbind(0)
+    return (
+        (gate, gate_scale),
+        (up, up_scale),
+        (moe.W_down.view(torch.uint8), moe.W_down_scale),
+    )
+
+
+def _shared_weights(gate_up: Magi2GroupedLinear, down: Magi2GroupedLinear, quantized: bool) -> tuple[torch.Tensor, ...]:
+    # Both MX formats use W8A8 for shared and modality experts.
+    weights: tuple[torch.Tensor, ...] = (gate_up.weight, down.weight)
+    if quantized:
+        weights = (
+            gate_up.weight.view(torch.uint8),
+            down.weight.view(torch.uint8),
+            gate_up.weight_scale,
+            down.weight_scale,
+        )
+    if gate_up.num_modality == 1:
+        return weights
+    return tuple(w.unflatten(0, (gate_up.num_modality, -1)) for w in weights)
+
+
 def fused_mhmoe(layer: Magi2MoELayer, x: torch.Tensor, ctx: ForwardContext) -> torch.Tensor:
-    """Compute the routed, global shared and modality experts with the D512 BF16 kernel."""
+    """Compute the routed, global shared and modality experts with the selected D512 kernel."""
     from mindiesd import fused_mhmoe as mindiesd_fused_mhmoe
     from mindiesd import prepare_mhmoe_weights
 
@@ -286,8 +341,15 @@ def fused_mhmoe(layer: Magi2MoELayer, x: torch.Tensor, ctx: ForwardContext) -> t
     # DLO can reuse a storage slot for another layer. Prepare the current views
     # once per forward and share the bundle only across this layer's chunks.
     first, last = moe.checkpoint_rows("W_gate_up")
-    gate, up = (w.transpose(1, 2).contiguous() for w in moe.W_gate_up.chunk(2, dim=1))
-    modalities = layer.modality_gate_up_proj.num_modality
+    gate, up, down = _routed_weights(moe)
+    if moe.offline_mx_bits is not None:
+        # SD can reuse adjacent shared and modality slices without packing.
+        fc = _shared_weights(layer.shared_gate_up_proj, layer.shared_down_proj, True)
+        shared = tuple(w[0] for w in fc)
+        modality = tuple(w[1:] for w in fc)
+    else:
+        shared = _shared_weights(layer.shared_gate_up_proj, layer.shared_down_proj, False)
+        modality = _shared_weights(layer.modality_gate_up_proj, layer.modality_down_proj, False)
     weights = prepare_mhmoe_weights(
         split_weight=layer.split_linear.weight,
         merge_weight=layer.merge_linear.weight,
@@ -295,16 +357,13 @@ def fused_mhmoe(layer: Magi2MoELayer, x: torch.Tensor, ctx: ForwardContext) -> t
         expert_bias=moe.router.expert_bias[first:last],
         gate_weight=gate,
         up_weight=up,
-        down_weight=moe.W_down.transpose(1, 2).contiguous(),
+        down_weight=down,
         num_experts=moe.num_experts,
         top_k=moe.top_k,
         route_scale=moe.route_scale,
         head_parallel_size=world,
-        shared_expert=(layer.shared_gate_up_proj.weight, layer.shared_down_proj.weight),
-        modality_expert=(
-            layer.modality_gate_up_proj.weight.unflatten(0, (modalities, -1)),
-            layer.modality_down_proj.weight.unflatten(0, (modalities, -1)),
-        ),
+        shared_expert=shared,
+        modality_expert=modality,
     )
 
     # SD owns both exchanges. Every rank must enter the same number of

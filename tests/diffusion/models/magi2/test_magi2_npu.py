@@ -218,6 +218,26 @@ def test_pinned_cache_with_zero_residency(tmp_path, monkeypatch):
         backend.shutdown()
 
 
+def _peer_vote(mode, available):
+    """Simulate the peer's precision votes followed by one kernel availability vote."""
+    choices = (*mh_moe._MHMOE_D512_OPS, "online_fp8")
+    votes = iter(choices)
+
+    def agree(group, enabled):
+        nonlocal votes
+        if group.world_size == 1:
+            return enabled
+        if votes is None:
+            votes = iter(choices)
+            return enabled and available
+        if next(votes) == mode and enabled:
+            votes = None
+            return True
+        return False
+
+    return agree
+
+
 @pytest.mark.parametrize(
     ("hp", "local", "peer", "quantization", "expected"),
     [
@@ -242,8 +262,8 @@ def test_mhmoe_auto_selection(monkeypatch, hp, local, peer, quantization, expect
     assert layers[0].mlp.moe_mlp.supports_npu_experts()
     dist = SimpleNamespace(is_initialized=lambda: True, get_world_size=lambda: hp, get_rank=lambda: 0)
     monkeypatch.setattr(mh_moe, "dist", dist)
-    monkeypatch.setattr(mh_moe, "_mhmoe_available", lambda: local)
-    monkeypatch.setattr(attention_parallel, "agree_enabled", lambda group, enabled: enabled and peer)
+    monkeypatch.setattr(mh_moe, "_mhmoe_available", lambda bits: local and bits is None)
+    monkeypatch.setattr(attention_parallel, "agree_enabled", _peer_vote("online_fp8" if quantization else None, peer))
     mh_moe.enable_mhmoe_if_available(SimpleNamespace(layers=layers))
     assert all(block.mlp.use_mhmoe == expected for block in layers)
     if expected:
@@ -323,8 +343,118 @@ def test_mhmoe_projection_routing_and_chunk_parity(monkeypatch):
     actual = layer(x, ctx)
     assert len(prepared) == 2
     assert calls[3:] == calls[:3]
-    monkeypatch.setattr(mh_moe, "_mhmoe_available", lambda: False)
+    monkeypatch.setattr(mh_moe, "_mhmoe_available", lambda bits: False)
     mh_moe.enable_mhmoe_if_available(transformer)
     refilled = layer(x, ctx)
     assert not torch.equal(expected, refilled)
     assert (actual.float() - refilled.float()).norm() / refilled.float().norm() < 0.015
+
+
+@pytest.mark.parametrize(
+    ("bits", "op", "symbol"),
+    [
+        (4, "local_moe_ffn_mixed_w4a4_w8a8", "aclnnLocalMoeFfnMixedW4a4W8a8D512"),
+        (8, "local_moe_ffn_w8a8", "aclnnLocalMoeFfnW8a8D512"),
+    ],
+)
+def test_mhmoe_offline_requires_matching_kernel_on_all_ranks(monkeypatch, bits, op, symbol):
+    from vllm_omni.diffusion.models.magi2 import attention_parallel
+
+    config = model.Magi2Config(moe=Magi2MoEConfig(offline_mx_bits=bits))
+    group = model.Magi2ParallelGroup(None, 8, 0)
+    with torch.device("meta"):
+        layer = model.Magi2MoELayer(config, attention_parallel.BaseParallel(group, group))
+    transformer = SimpleNamespace(layers=[SimpleNamespace(mlp=layer)])
+    dist = SimpleNamespace(is_initialized=lambda: True, get_world_size=lambda: 8, get_rank=lambda: 0)
+    monkeypatch.setattr(mh_moe, "dist", dist)
+    monkeypatch.setattr(mh_moe, "is_a5", lambda: True)
+    sd = SimpleNamespace(prepare_mhmoe_weights=lambda: None, fused_mhmoe=lambda: None)
+    monkeypatch.setitem(sys.modules, "mindiesd", sd)
+    backend = SimpleNamespace(is_op_backend_available=lambda *args: local and args == (op, symbol))
+    monkeypatch.setitem(sys.modules, "mindiesd.layers.mhmoe.mhmoe_common", backend)
+    for local, peer in [(False, True), (True, False)]:
+        monkeypatch.setattr(attention_parallel, "agree_enabled", _peer_vote(bits, peer))
+        with pytest.raises(RuntimeError, match=f"offline MXFP{bits}"):
+            mh_moe.enable_mhmoe_if_available(transformer)
+    local = True
+    monkeypatch.setattr(attention_parallel, "agree_enabled", _peer_vote(bits, True))
+    mh_moe.enable_mhmoe_if_available(transformer)
+    assert layer.use_mhmoe
+
+
+@pytest.mark.parametrize("left,right", [(4, 8), (4, None), (8, None)])
+def test_mhmoe_mixed_precision_fails_on_both_ranks(monkeypatch, left, right):
+    from vllm_omni.diffusion.models.magi2 import attention_parallel
+
+    for rank, (local, peer) in enumerate(((left, right), (right, left))):
+        config = model.Magi2Config(moe=Magi2MoEConfig(offline_mx_bits=local))
+        group = model.Magi2ParallelGroup(None, 2, rank)
+        with torch.device("meta"):
+            layer = model.Magi2MoELayer(config, attention_parallel.BaseParallel(group, group))
+        transformer = SimpleNamespace(layers=[SimpleNamespace(mlp=layer)])
+        monkeypatch.setattr(attention_parallel, "agree_enabled", _peer_vote(peer, True))
+        with pytest.raises(ValueError, match="HP ranks disagree"):
+            mh_moe.enable_mhmoe_if_available(transformer)
+        assert not layer.use_mhmoe
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_mhmoe_offline_preserves_gate_up_bytes_and_scales(bits):
+    dtype = torch.uint8 if bits == 4 else torch.float8_e4m3fn
+    gate_up = torch.randint(256, (2, 3, 64, 64 * bits // 8), dtype=torch.uint8)
+    scales = torch.randint(256, (2, 3, 64, 2), dtype=torch.uint8)
+    moe = SimpleNamespace(
+        offline_mx_bits=bits,
+        W_gate_up=gate_up.view(dtype),
+        W_gate_up_scale=scales,
+        W_down=torch.empty_like(gate_up[0], dtype=dtype),
+        W_down_scale=torch.empty_like(scales[0]),
+    )
+    gate, up, down = mh_moe._routed_weights(moe)
+    for i, (weight, scale) in enumerate((gate, up)):
+        assert weight.is_contiguous() and weight.data_ptr() == gate_up[i].data_ptr()
+        assert scale.is_contiguous() and scale.data_ptr() == scales[i].data_ptr()
+        torch.testing.assert_close(weight, gate_up[i])
+        torch.testing.assert_close(scale, scales[i])
+    assert down[0].data_ptr() == moe.W_down.data_ptr()
+    assert down[1].data_ptr() == moe.W_down_scale.data_ptr()
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_mhmoe_offline_sd_weight_layout(monkeypatch, bits):
+    from vllm_omni.diffusion.models.magi2 import attention_parallel
+
+    config = model.Magi2Config(moe=Magi2MoEConfig(offline_mx_bits=bits))
+    group = model.Magi2ParallelGroup(None, 8, 3)
+    with torch.device("meta"):
+        layer = model.Magi2MoELayer(config, attention_parallel.BaseParallel(group, group))
+        x = torch.empty(3, config.hidden_size, dtype=torch.bfloat16)
+    prepared = []
+
+    def prepare(**kwargs):
+        prepared.append(kwargs)
+        return kwargs
+
+    sd = SimpleNamespace(prepare_mhmoe_weights=prepare, fused_mhmoe=lambda rows, weights, **kwargs: rows)
+    monkeypatch.setitem(sys.modules, "mindiesd", sd)
+    mh_moe.fused_mhmoe(layer, x, SimpleNamespace(sizes=[1, 1, 1], split_sizes=[3] * 8))
+    (args,) = prepared
+    assert args["split_weight"].dtype == args["merge_weight"].dtype == torch.bfloat16
+    assert args["router_weight"].dtype == args["expert_bias"].dtype == torch.float32
+    assert args["router_weight"].shape == (512, 512)
+    assert args["router_weight"].storage_offset() == 3 * 512 * 512
+    for name, n, k in [("gate_weight", 2048, 512), ("up_weight", 2048, 512), ("down_weight", 512, 2048)]:
+        weight, scale = args[name]
+        assert weight.shape == (512, n, k * bits // 8)
+        assert scale.shape == (512, n, k // 32)
+        assert all(t.dtype == torch.uint8 and t.is_contiguous() for t in (weight, scale))
+    for name, prefix in [("shared_expert", ()), ("modality_expert", (3,))]:
+        fc1, fc2, scale1, scale2 = args[name]
+        assert fc1.shape == (*prefix, 4096, 6144)
+        assert fc2.shape == (*prefix, 6144, 2048)
+        assert scale1.shape == (*prefix, 4096, 192)
+        assert scale2.shape == (*prefix, 6144, 64)
+        assert all(t.dtype == torch.uint8 and t.is_contiguous() for t in args[name])
+    for shared, modality in zip(args["shared_expert"], args["modality_expert"], strict=True):
+        assert shared.untyped_storage() is modality.untyped_storage()
+        assert shared.storage_offset() + shared.numel() == modality.storage_offset()

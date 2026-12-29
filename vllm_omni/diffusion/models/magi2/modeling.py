@@ -258,17 +258,24 @@ class Magi2GroupedLinear(Magi2GroupedLinear):
         tp_group: Magi2ParallelGroup | None = None,
         parallel_mode: str | None = None,
         splits: tuple[int, ...] | None = None,
+        mxfp8: bool = False,
     ) -> None:
         super().__init__(
             in_features,
             out_features,
             num_experts=num_modality,
-            dtype=dtype,
+            dtype=torch.float8_e4m3fn if mxfp8 else dtype,
             parallel_mode=parallel_mode,
             qkv_splits=splits,
             tp_group=tp_group or Magi2ParallelGroup(None, 1, 0),
         )
         self.num_modality = num_modality
+        if mxfp8:
+            if in_features % 32 or self.tp_group.world_size != 1:
+                raise ValueError("MAGI-2 offline MXFP8 projections require TP1 and K divisible by 32")
+            self.weight_scale = nn.Parameter(
+                self.weight.new_empty((self.weight.shape[0], in_features // 32), dtype=torch.uint8), requires_grad=False
+            )
 
     def shard_checkpoint_weight(self, checkpoint_tensor: torch.Tensor) -> torch.Tensor:
         expected = (self.num_experts * self.out_features, self.in_features)
@@ -281,6 +288,21 @@ class Magi2GroupedLinear(Magi2GroupedLinear):
     def forward(
         self, tensor: torch.Tensor, modality_dispatcher: ModalityDispatcher | list[int] | None = None
     ) -> torch.Tensor:
+        if hasattr(self, "weight_scale"):
+            from .weight_loading import mxfp8_linear
+
+            if self.num_modality == 1:
+                return mxfp8_linear(tensor, self.weight, self.weight_scale)
+            if modality_dispatcher is None:
+                raise ValueError("a per-modality linear needs the modality slice sizes")
+            sizes = modality_dispatcher if isinstance(modality_dispatcher, list) else modality_dispatcher.group_size_cpu
+            groups = zip(
+                tensor.split(sizes),
+                self.weight.chunk(self.num_modality),
+                self.weight_scale.chunk(self.num_modality),
+                strict=True,
+            )
+            return torch.cat([mxfp8_linear(x, w, scale) for x, w, scale in groups], dim=0)
         return grouped_projection(
             tensor, self.weight, self.num_modality, modality_dispatcher, self.parallel_mode, self.tp_group
         )
@@ -635,7 +657,10 @@ class Magi2Attention(nn.Module):
         self.linear_g = Magi2GroupedLinear(
             hidden, config.num_heads_q, num_modality, dtype=torch.float32, tp_group=tp, parallel_mode="column"
         )
-        self.linear_qkv = make_base_grouped_linear(
+        projection = make_base_grouped_linear
+        if config.moe.offline_mx_bits is not None:
+            projection = partial(Magi2GroupedLinear, mxfp8=True)
+        self.linear_qkv = projection(
             hidden,
             q_size + 2 * kv_size,
             num_modality,
@@ -644,7 +669,7 @@ class Magi2Attention(nn.Module):
             parallel_mode="column",
             splits=(q_size, kv_size, kv_size),
         )
-        self.linear_proj = make_base_grouped_linear(
+        self.linear_proj = projection(
             q_size,
             hidden,
             num_modality,
@@ -892,16 +917,34 @@ class Magi2MultiHeadMoE(nn.Module):
         self.router.weight = nn.Parameter(torch.empty(self.router_rows, self.d_head, dtype=torch.float32))
         self.router.register_buffer("expert_bias", torch.zeros(self.router_rows, dtype=torch.float32))
         self.online_fp8 = config.online_fp8
-        dtype = (
-            torch.float8_e4m3fn
-            if (self.online_fp8 or config.online_mxfp8 or config.offline_fp8_block128)
-            else torch.bfloat16
-        )
-        device = "cpu" if config.stage_experts_on_cpu else None
-        self.W_gate_up = nn.Parameter(
-            torch.empty(local_experts, 2 * self.d_expert, self.d_head, dtype=dtype, device=device)
-        )
-        self.W_down = nn.Parameter(torch.empty(local_experts, self.d_head, self.d_expert, dtype=dtype, device=device))
+        self.offline_mx_bits = config.offline_mx_bits
+        if self.offline_mx_bits is not None:
+            # Store complete gate and up banks side by side. Each bank must be
+            # contiguous when passed to SD, including after a DLO swap.
+            for name, shape, k in (
+                ("W_gate_up", (2, local_experts, self.d_expert), self.d_head),
+                ("W_down", (local_experts, self.d_head), self.d_expert),
+            ):
+                packed = self.offline_mx_bits == 4
+                data = torch.empty(
+                    *shape, k // 2 if packed else k, dtype=torch.uint8 if packed else torch.float8_e4m3fn
+                )
+                scale = torch.empty(*shape, k // 32, dtype=torch.uint8)
+                self.register_parameter(name, nn.Parameter(data, requires_grad=False))
+                self.register_parameter(f"{name}_scale", nn.Parameter(scale, requires_grad=False))
+        else:
+            dtype = (
+                torch.float8_e4m3fn
+                if (self.online_fp8 or config.online_mxfp8 or config.offline_fp8_block128)
+                else torch.bfloat16
+            )
+            device = "cpu" if config.stage_experts_on_cpu else None
+            self.W_gate_up = nn.Parameter(
+                torch.empty(local_experts, 2 * self.d_expert, self.d_head, dtype=dtype, device=device)
+            )
+            self.W_down = nn.Parameter(
+                torch.empty(local_experts, self.d_head, self.d_expert, dtype=dtype, device=device)
+            )
         if self.online_fp8:
             for key in EXPERT_WEIGHT_NAMES:
                 shape = getattr(self, key).shape[:-1]
@@ -917,7 +960,7 @@ class Magi2MultiHeadMoE(nn.Module):
             setup_offline_expert_scales(self, sharded=self.ep_group.world_size > 1 or tp.world_size > 1)
         self.online_mxfp8 = config.online_mxfp8
         self._xpu_moe = None
-        if self.ep_group.world_size > 1 or tp.world_size > 1:
+        if self.offline_mx_bits is None and (self.ep_group.world_size > 1 or tp.world_size > 1):
             self.W_gate_up.mmap_weight_transform = self._slice_expert_bank
             self.W_down.mmap_weight_transform = self._slice_expert_bank
         if self.padded_heads * tp.world_size > self.num_heads:
@@ -1172,6 +1215,13 @@ class Magi2MoELayer(nn.Module):
         self.merge_linear = linear(mid, hidden, tp_group=tp, parallel_mode="row")
         self.moe_mlp = Magi2MultiHeadMoE(mid, moe, ep_group=layout.sp, tp_group=tp, copy_engine=layout.copy_engine)
         shared, specific = moe.shared_expert_intermediate_size, moe.modality_specific_expert_intermediate_size
+        if moe.offline_mx_bits is not None:
+            # Stack global and modality weights once so SD can reuse their storage.
+            if shared != specific:
+                raise ValueError("MAGI-2 offline MX requires equal shared and modality expert dimensions")
+            self.shared_gate_up_proj = Magi2GroupedLinear(hidden, 2 * shared, NUM_MODALITY + 1, mxfp8=True)
+            self.shared_down_proj = Magi2GroupedLinear(shared, hidden, NUM_MODALITY + 1, mxfp8=True)
+            return
         self.shared_gate_up_proj = linear(
             hidden, 2 * shared, tp_group=tp, parallel_mode="column", splits=(shared, shared)
         )
@@ -1194,6 +1244,8 @@ class Magi2MoELayer(nn.Module):
             from .layers.npu.mh_moe import fused_mhmoe
 
             return fused_mhmoe(self, x, ctx)
+        if self.moe_mlp.offline_mx_bits is not None:
+            raise RuntimeError("MAGI-2 offline MX experts require the MindIE-SD NPU MHMoE kernels")
         routed = self.merge_linear(self.moe_mlp(self.split_linear(x), ctx.split_sizes))
         shared = self.shared_down_proj(swiglu7_cast(self.shared_gate_up_proj(x)))
         specific = swiglu7_cast(self.modality_gate_up_proj(x, ctx.sizes))

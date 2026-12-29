@@ -8,18 +8,25 @@ must never be combined by a second weight exchange over that group.
 
 from __future__ import annotations
 
+import json
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
+from safetensors import safe_open
+from torch import nn
 from vllm.logger import init_logger
 
 from vllm_omni.diffusion.component_staging import execution_offload_facts
 from vllm_omni.platforms import current_omni_platform
 
 if TYPE_CHECKING:
+    from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
+
     from vllm_omni.diffusion.component_staging import OffloadPlan
     from vllm_omni.diffusion.data import OmniDiffusionConfig
     from vllm_omni.lora.capability import MergedLoRASpec
@@ -28,6 +35,10 @@ if TYPE_CHECKING:
     from .modeling import Magi2Transformer
 
 logger = init_logger(__name__)
+
+MX_DESCRIPTION = "quant_model_description.json"
+MX_INDEX = "quant_model_weights.safetensors.index.json"
+_MX_TYPES = {4: "W4A4_MXFP4", 8: "W8A8_MXFP8"}
 
 
 def _flashinfer_quantization(config: object | None) -> str | None:
@@ -131,8 +142,18 @@ def validate_base_weights(od_config: OmniDiffusionConfig) -> None:
     sp = int(getattr(parallel, "sequence_parallel_size", 1) or 1)
     tp = int(getattr(parallel, "tensor_parallel_size", 1) or 1)
     placement = execution_offload_facts(od_config)
-    online, offline = _quantization_mode(od_config.quantization_config)
-    quantized = online or offline
+    root = Path(str(getattr(od_config, "model", ""))).expanduser()
+    mx_dit = (root / "base" / MX_DESCRIPTION).is_file()
+    mx_text = (root / "text_encoder" / MX_DESCRIPTION).is_file()
+    if mx_dit or mx_text:
+        if not current_omni_platform.is_npu() or hsdp or tp != 1:
+            raise ValueError("MAGI-2 offline MX requires NPU and TP1 without HSDP")
+        if mx_text and (getattr(parallel, "text_encoder_tp_size", 1) or 1) != 1:
+            raise ValueError("MAGI-2 offline MX text encoder requires text encoder TP1")
+        if getattr(od_config, "enable_broadcast_weight_load", False):
+            raise ValueError("MAGI-2 offline MX requires rank-local loading without weight broadcast")
+    online, offline = (None, "mx") if mx_dit else _quantization_mode(od_config.quantization_config)
+    quantized = online or offline or mx_text
     if offline == "fp8":
         from .layers.musa.offline_fp8 import validate_offline_fp8_tp
 
@@ -289,6 +310,14 @@ class Magi2WeightsMixin:
 
     @staticmethod
     def supports_cpu_load_with_online_quantization(quant_config: object, device: torch.device) -> bool:
+        # The framework asks before the pipeline can inspect the checkpoint.
+        # Only the NPU loader reconciles MX options against the serialized metadata.
+        if current_omni_platform.is_npu():
+            from vllm_omni.quantization import resolve_component_quant_config
+
+            component = resolve_component_quant_config(quant_config, "transformer")
+            if component is not None and component.get_name() in ("mxfp4", "mxfp8"):
+                return True
         online, _ = _quantization_mode(quant_config)
         return online is not None
 
@@ -308,7 +337,9 @@ def build_base_transformer(config: Magi2Config, od_config: OmniDiffusionConfig) 
     from .modeling import Magi2Transformer
 
     parallel = od_config.parallel_config
-    online, offline = _quantization_mode(od_config.quantization_config)
+    online, offline = (
+        (None, "mx") if config.moe.offline_mx_bits is not None else _quantization_mode(od_config.quantization_config)
+    )
     int4_checkpoint = None
     if offline is None and current_omni_platform.is_musa() and getattr(od_config, "model", None):
         from .layers.musa.offline_int4 import Magi2Int4Checkpoint
@@ -390,3 +421,153 @@ def load_mxfp8_bank(target: torch.Tensor, scales: torch.Tensor, source: torch.Te
         values, scale = quantize_mxfp8(source[span].to(device=target.device))
         target[span].copy_(values)
         scales[span].copy_(scale)
+
+
+def resolve_mxfp_config(requested: QuantizationConfig | None, bits: int) -> QuantizationConfig:
+    """Translate the exporter metadata into the serialized config used by MiniMax-H3."""
+    from vllm_omni.quantization.factory import resolve_quant_config_from_disk
+
+    if any(
+        getattr(requested, key, None)
+        for key in ("ignored_layers", "require_smooth_scale", "w4a8_fallback_steps", "w4a8_fallback_layers")
+    ):
+        raise ValueError("MAGI-2 offline MX does not support quantization overrides or Smooth scales")
+    method = f"mxfp{bits}"
+    config = resolve_quant_config_from_disk(
+        requested, {"quant_method": method, f"is_checkpoint_{method}_serialized": True}
+    )
+    if config is None or not getattr(config, f"is_checkpoint_{method}_serialized", False):
+        raise ValueError(f"Expected serialized MAGI-2 {method} weights")
+    return config
+
+
+def resolve_mxfp_bits(root: Path, requested: QuantizationConfig | None) -> int:
+    from vllm_omni.quantization import resolve_component_quant_config
+    from vllm_omni.quantization.component_config import ComponentQuantizationConfig
+
+    with (root / MX_DESCRIPTION).open() as file:
+        description = json.load(file)
+    bits = next((n for n, name in _MX_TYPES.items() if name == description.get("model_quant_type")), None)
+    if bits is None or description.get("group_size") != 32:
+        raise ValueError("MAGI-2 requires W8A8_MXFP8 or routed W4A4_MXFP4 with group_size=32")
+    component = resolve_component_quant_config(requested, "transformer")
+    if isinstance(requested, ComponentQuantizationConfig):
+        if component is None:
+            raise ValueError("MAGI-2 serialized checkpoint requires transformer quantization")
+        known = {"transformer", "transformer.shared_experts", "text_encoder"}
+        if any(value is not None and name not in known for name, value in requested.component_configs.items()):
+            raise ValueError("Unsupported component in MAGI-2 offline MX configuration")
+        if "text_encoder" in requested.component_configs:
+            text = requested.component_configs["text_encoder"]
+            if (root.parent / "text_encoder" / MX_DESCRIPTION).is_file() != (text is not None):
+                raise ValueError("MAGI-2 text_encoder quantization must match the checkpoint")
+            if text is not None:
+                resolve_mxfp_config(text, 8)
+        if "transformer.shared_experts" in requested.component_configs:
+            shared = requested.component_configs["transformer.shared_experts"]
+            if shared is None:
+                raise ValueError("MAGI-2 offline MX requires MXFP8 shared experts")
+            resolve_mxfp_config(shared, 8)
+    resolve_mxfp_config(component, bits)
+    return bits
+
+
+def mxfp8_linear(
+    x: torch.Tensor, weight: torch.Tensor, weight_scale: torch.Tensor, bias: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Use the common Ascend MX path without re-quantizing serialized weights."""
+    from vllm_omni.quantization.npu_mx import native_mx_linear
+
+    if x.numel() == 0:
+        return x.new_empty((*x.shape[:-1], weight.shape[0]))
+    # The NPU consumes E8M0 scales in pairs. Keep the checkpoint layout
+    # until execution so DLO can swap weights and scales together.
+    if weight_scale.shape[1] % 2:
+        weight_scale = nn.functional.pad(weight_scale, (0, 1))
+        weight = nn.functional.pad(weight.view(torch.uint8), (0, 32))
+    return native_mx_linear(x, weight.view(torch.uint8), weight_scale.view(weight.shape[0], -1, 2), 8, bias)
+
+
+def iter_mx_tensors(root: Path, keys: Iterable[str]) -> Iterator[tuple[str, torch.Tensor]]:
+    """Open each required Ascend shard once, skipping other ranks and unused encoder layers."""
+    with (root / MX_INDEX).open() as file:
+        index = json.load(file).get("weight_map")
+    if not isinstance(index, dict):
+        raise ValueError(f"Expected a weight_map in {root / MX_INDEX}")
+    shards: dict[str, list[str]] = defaultdict(list)
+    for key in keys:
+        filename = index.get(key)
+        if not isinstance(filename, str) or not filename.endswith(".safetensors") or Path(filename).name != filename:
+            raise ValueError(f"Missing or invalid MAGI-2 shard for {key}")
+        shards[filename].append(key)
+    del index
+    for filename, names in sorted(shards.items()):
+        with safe_open(root / filename, framework="pt", device="cpu") as source:
+            for name in names:
+                yield name, source.get_tensor(name)
+
+
+def _mx_destinations(model: nn.Module, name: str, target: torch.Tensor) -> Iterator[tuple[str, torch.Tensor]]:
+    """Map exported projection keys to disjoint views of the final rank-local SD operands."""
+    prefix, _, field = name.rpartition(".")
+    if field in ("W_gate_up", "W_down", "W_gate_up_scale", "W_down_scale"):
+        bank = field.removesuffix("_scale")
+        first, last = model.get_submodule(prefix).checkpoint_rows(bank)
+        suffix = "weight_scale" if field.endswith("_scale") else "weight"
+        parts = ("gate", "up") if bank == "W_gate_up" else ("down",)
+        banks = target.unbind(0) if bank == "W_gate_up" else (target,)
+        for part, rows in zip(parts, banks, strict=True):
+            if last - first != rows.shape[0]:
+                raise ValueError(f"Unsupported padded MAGI-2 offline expert bank {name}")
+            for i, expert in enumerate(range(first, last)):
+                yield f"{prefix}.{expert}.{part}_proj.{suffix}", rows[i]
+        return
+
+    if prefix.endswith(("shared_gate_up_proj", "shared_down_proj")):
+        # SD merges adjacent shared/modality slices without a copy. The
+        # exporter stores them separately, including their E8M0 scales.
+        layer = model.get_submodule(prefix)
+        stacked = target.view(layer.num_modality, -1, target.shape[-1])
+        parent, _, proj = prefix.rpartition(".shared_")
+        for kind, group in (("shared", stacked[:1]), ("modality", stacked[1:])):
+            if proj == "down_proj":
+                yield f"{parent}.{kind}_down_proj.{field}", group
+            else:
+                for part, rows in zip(("gate", "up"), group.chunk(2, dim=1), strict=True):
+                    yield f"{parent}.{kind}_{part}_proj.{field}", rows
+        return
+
+    if prefix.endswith(("linear_qkv", "gate_up_proj")):
+        layer = model.get_submodule(prefix)
+        parent, _, proj = prefix.rpartition(".")
+        parts = ("q", "k", "v") if proj == "linear_qkv" else ("gate", "up")
+        # Fuse within each modality, including when only one modality is present.
+        grouped = target.view(layer.num_modality, -1, target.shape[-1])
+        for part, view in zip(parts, grouped.split(layer.qkv_splits, dim=1), strict=True):
+            yield f"{parent}.{part}_proj.{field}", view
+        return
+    yield name, target
+
+
+@torch.no_grad()
+def load_mxfp_weights(model: nn.Module, root: Path, bits: int) -> set[str]:
+    """Read only this rank's projections, preserving packed FP4 and E8M0 bytes."""
+    with (root / MX_DESCRIPTION).open() as file:
+        description = json.load(file)
+    targets = model.state_dict()
+    destinations: dict[str, torch.Tensor] = {}
+    for name, target in targets.items():
+        quantized = target.dtype in (torch.float8_e4m3fn, torch.uint8)
+        kind = _MX_TYPES[bits if ".moe_mlp.W_" in name else 8] if quantized else "FLOAT"
+        for key, view in _mx_destinations(model, name, target):
+            if description.get(key) != kind:
+                raise ValueError(f"Expected MAGI-2 {kind} metadata for {key}, got {description.get(key)}")
+            destinations[key] = view
+    del description
+    for key, tensor in iter_mx_tensors(root, destinations):
+        view = destinations[key]
+        shape = (view.shape[0] * view.shape[1], view.shape[2]) if view.ndim == 3 else tuple(view.shape)
+        if tensor.dtype != view.dtype or tuple(tensor.shape) != shape:
+            raise ValueError(f"MAGI-2 {key}: expected {shape} {view.dtype}, got {tuple(tensor.shape)} {tensor.dtype}")
+        view.copy_(tensor.view_as(view))
+    return set(targets)
