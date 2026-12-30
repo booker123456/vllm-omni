@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import NamedTuple, TypedDict
 
@@ -355,7 +355,23 @@ class ViduS3MoEBackbone(nn.Module):
                     history,
                     tuple({} for _ in history),
                 )
-            for evaluation, (t, next_t) in enumerate(zip(self.timesteps[:0:-1], self.timesteps[-2::-1])):
+            schedule: Iterable[tuple[float, float]] = zip(self.timesteps[:0:-1], self.timesteps[-2::-1])
+            buckets = getattr(self, "window_buckets", None)
+            if buckets is not None and avatar and not clean_sink:
+                result = buckets(
+                    video,
+                    prompt,
+                    audio=audio,
+                    paged=paged,
+                    caption=caption_cache,
+                    references=refs,
+                    reference_cache=reference_cache,
+                )
+                if result is not None:
+                    video, pending = result
+                    self._commit_paged(paged, pending)
+                    schedule = ()
+            for evaluation, (t, next_t) in enumerate(schedule):
                 if window is None and caption_cache is None and paged is None:
                     velocity = self(
                         video,
@@ -466,19 +482,22 @@ class ViduS3MoEBackbone(nn.Module):
         )
         if commit:
             if paged is not None:
-                frames = BODY_FRAMES if self.task == "avatar" else 1
-                paged.append(
-                    pending,
-                    sink_chunks=1 + (self.sink_frames - 1) // frames,
-                    window_chunks=(self.cache_frames - self.sink_frames) // frames,
-                )
-                self.chunk_index += 1
+                self._commit_paged(paged, pending)
             elif self.task == "editing":
                 self.commit_editing(pending)
             else:
                 self.history = pending
                 self.chunk_index += 1
         return velocity
+
+    def _commit_paged(self, paged, pending) -> None:
+        frames = BODY_FRAMES if self.task == "avatar" else 1
+        paged.append(
+            pending,
+            sink_chunks=1 + (self.sink_frames - 1) // frames,
+            window_chunks=(self.cache_frames - self.sink_frames) // frames,
+        )
+        self.chunk_index += 1
 
     def forward_step(
         self,
@@ -491,7 +510,8 @@ class ViduS3MoEBackbone(nn.Module):
         references: tuple[Tensor, ...],
         save_kv: bool,
         editing_window: EditingWindow | None = None,
-        caption_kv: list[AvatarCaptionKV] | None = None,
+        caption_kv: Sequence[AvatarCaptionKV] | None = None,
+        caption_masks: tuple[Tensor, Tensor] | None = None,
         caption_pending: list[AvatarCaptionKV] | None = None,
         reference_kv: list[AvatarReferenceKV] | None = None,
         reference_pending: list[AvatarReferenceKV] | None = None,
@@ -568,7 +588,8 @@ class ViduS3MoEBackbone(nn.Module):
                         dtype=torch.long,
                     ),
                     tuple(math.prod(shape) for shape in reference_grids),
-                    len(prompt),
+                    len(prompt) if caption_kv is None else len(caption_kv[0][0]),
+                    caption_masks,
                 )
                 for i, (block, history) in enumerate(zip(self.vidu_blocks, histories)):
                     x, audio, refs, caption, current = block(
@@ -744,6 +765,7 @@ class AvatarPositions(NamedTuple):
     reference_ids: Tensor
     reference_sizes: tuple[int, ...]
     caption_tokens: int
+    caption_masks: tuple[Tensor, Tensor] | None = None
 
 
 AvatarCaptionKV = tuple[Tensor, Tensor]
@@ -1073,6 +1095,14 @@ class MoEAttention(nn.Module):
                 if self.c_proj is not None:
                     self.c_proj.tp_partition = "row"
 
+    def _avatar_attention(self, query, keys, values, mask):
+        q, k, v = query[None], torch.cat(keys)[None], torch.cat(values)[None]
+        if mask is None:
+            return self._attention(q, k, v)
+        from vllm_omni.platforms.npu.models.vidu_s3_bucket import masked_graph_attention
+
+        return masked_graph_attention(q, k, v, mask)
+
     def avatar(
         self,
         video,
@@ -1173,9 +1203,10 @@ class MoEAttention(nn.Module):
         video_values.extend((v, av, cv))
         audio_keys.extend((ak, ck))
         audio_values.extend((av, cv))
-        out = self._attention(q[None], torch.cat(video_keys)[None], torch.cat(video_values)[None])
+        video_mask, audio_mask = pos.caption_masks or (None, None)
+        out = self._avatar_attention(q, video_keys, video_values, video_mask)
         video_out = self.x_proj(heads_to_sequence(out[0], video_counts, self.tp_group).flatten(1))
-        out = self._attention(aq[None], torch.cat(audio_keys)[None], torch.cat(audio_values)[None])
+        out = self._avatar_attention(aq, audio_keys, audio_values, audio_mask)
         audio_out = reduce_scatter_sequence(self.a_proj(out[0].flatten(1)), audio_counts, self.tp_group)
         caption_out = None
         if self.c_proj is not None and caption_kv is None:

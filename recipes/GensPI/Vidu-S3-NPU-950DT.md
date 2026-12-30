@@ -146,6 +146,35 @@ projections and routed experts. Use the prefix overrides above or
 `transformer.ignored_layers` to exclude projections. Keep both expert
 projections at the same precision. Both layouts use exact non-gated GELU.
 
+### Optional Avatar Pro denoising graphs
+
+For the realtime Avatar Pro stage with four devices, online MXFP8 on the
+backbone and MindIE-SD EP, merge these keys into the existing stage config.
+Use one active sequence per worker.
+
+```yaml
+model_config:
+  model_variant: avatar-pro
+  backbone_precision: bf16
+  moe_parallel_mode: ep
+  moe_backend: fused
+  stage_residency: resident
+  avatar_npu_graph: multi_window
+  avatar_caption_capacity: 128
+```
+
+The default is `"off"`. With `multi_window`, each graph covers all three
+Euler steps for one history length (2 through 7 retained chunks). The
+worker captures up to six graphs on first use. Use `full_window` to capture
+only the full sliding window and reduce capture cost. Capture increases
+first-request latency and device memory use. Changing the spatial grid or
+reference length can consume another slot. Unseen shapes run eagerly
+once all slots are in use.
+
+Only cached caption keys and values are padded. Both audio and video
+attention mask the padded suffix. Longer captions run eagerly without
+truncation. Initial conditioning and KV cache updates stay outside the graph.
+
 ## Start the server
 
 Run one of the following commands from the repository root. Replace

@@ -317,6 +317,13 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             stage_residency="resident" explicitly. "cpu_offload" always
             keeps experts packed. This flag does not control the separate
             INT8 expansion of the video projections x_qkv and x_proj.
+        avatar_npu_graph (str):
+            For resident realtime Avatar Pro on Ascend with MXFP8 and static
+            EP, use "multi_window" to capture one denoising graph per history
+            length or "full_window" for the sliding window only. Default "off".
+        avatar_caption_capacity (int):
+            Pad cached caption K/V to this many tokens for NPU graph reuse
+            (default 128). Longer prompts use the original eager loop.
         refiner_cuda_graph (bool):
             Capture and replay the refiner transformer blocks with
             GraphedForward; incompatible with stage_residency="cpu_offload"
@@ -443,6 +450,21 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
         self.stage_residency = cfg.get("stage_residency", "auto")
         if self.stage_residency not in ("auto", "resident", "cpu_offload"):
             raise ValueError("Vidu S3 stage_residency must be auto, resident or cpu_offload")
+        self.avatar_npu_graph = cfg.get("avatar_npu_graph", "off")
+        if self.avatar_npu_graph not in ("off", "full_window", "multi_window"):
+            raise ValueError("model_config.avatar_npu_graph expects off, full_window or multi_window")
+        self.avatar_caption_capacity = cfg.get("avatar_caption_capacity", 128)
+        if type(self.avatar_caption_capacity) is not int or not 1 <= self.avatar_caption_capacity <= MAX_TEXT_TOKENS:
+            raise ValueError(f"avatar_caption_capacity must be an integer between 1 and {MAX_TEXT_TOKENS}")
+        if self.avatar_npu_graph != "off" and (
+            not od_config.step_execution
+            or variant_str != "avatar-pro"
+            or self.device.type != "npu"
+            or self.backbone_quant_config is None
+            or self.moe_parallel_mode != "ep"
+            or self.stage_residency == "cpu_offload"
+        ):
+            raise ValueError("avatar_npu_graph requires resident realtime Avatar Pro on NPU with MXFP8 and EP")
         self.avatar_cuda_graph = cfg.get("avatar_cuda_graph", False)
         if type(self.avatar_cuda_graph) is not bool:
             raise ValueError("model_config.avatar_cuda_graph must be a boolean")
@@ -740,6 +762,18 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             ):
                 backbone.use_int8_expert_weights()
                 current_omni_platform.empty_cache()
+            mode = getattr(self, "avatar_npu_graph", "off")
+            if mode != "off":
+                from vllm_omni.platforms.npu.models.vidu_s3_bucket import AvatarWindowBuckets
+
+                full = mode == "full_window"
+                backbone.window_buckets = AvatarWindowBuckets(
+                    backbone.forward_step,
+                    backbone.timesteps,
+                    minimum_chunks=7 if full else 2,
+                    max_graphs=1 if full else 6,
+                    caption_capacity=self.avatar_caption_capacity,
+                )
             return backbone
         from .dense_backbone import ViduS3DenseBackbone
 
@@ -799,6 +833,8 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
                 _, total_bytes = current_omni_platform.get_device_memory(self.device)
                 self.stage_residency = "resident" if total_bytes >= 64 * 1024**3 else "cpu_offload"
             self._validate_cuda_graph_residency()
+            if getattr(self, "avatar_npu_graph", "off") != "off" and self.stage_residency != "resident":
+                raise ValueError("avatar_npu_graph requires resident weights")
             self.vae = self.load_vae()
             self.backbone = self.load_backbone()
             if self.checkpoint.backbone_precision == "w4a8" and current_omni_platform.is_cuda():
