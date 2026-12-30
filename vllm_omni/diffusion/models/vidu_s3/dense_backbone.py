@@ -387,9 +387,18 @@ class ViduS3DenseBackbone(nn.Module):
             video = split_sequence(video, self.cp_group)
             in_sink = chunk < self.sink_chunks
             use_graph = self.avatar_graph is not None and prepared_kv is not None and not in_sink
+            steps = range(len(self.timesteps) - 1, 0, -1)
+            buckets = getattr(self, "window_buckets", None)
+            if buckets is not None and paged is not None and not in_sink and caption_kv:
+                result = buckets(
+                    video, conditions=conditions, cache=cache, video_rope=video_rope, history_rope=history_rope
+                )
+                if result is not None:
+                    video, new_video = result
+                    steps = range(0)
             self._active_prepared_kv = prepared_kv if use_graph else None
             try:
-                for step in range(len(self.timesteps) - 1, 0, -1):
+                for step in steps:
                     s, t = self.timesteps[step - 1], self.timesteps[step]
                     write = not in_sink and step == 1
                     if use_graph:
@@ -866,6 +875,7 @@ class Conditions(NamedTuple):
     reference: KV | None
     audio: KV
     caption: KV
+    caption_mask: Tensor | None = None
 
 
 class PreparedAvatarKV(NamedTuple):
@@ -1130,7 +1140,14 @@ class DenseAttention(nn.Module):
             values.append(hv)
         keys.extend((k, conditions.audio.key, conditions.caption.key))
         values.extend((v, conditions.audio.value, conditions.caption.value))
-        out = self._attention(q[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+        if conditions.caption_mask is None:
+            out = self._attention(q[None], torch.cat(keys)[None], torch.cat(values)[None])[0]
+        else:
+            from vllm_omni.platforms.npu.models.vidu_s3_bucket import masked_graph_attention
+
+            out = masked_graph_attention(
+                q[None], torch.cat(keys)[None], torch.cat(values)[None], conditions.caption_mask
+            )[0]
         return self.x_proj(heads_to_sequence(out, counts, self.cp_group).flatten(1)), current
 
     def prefill_editing(self, reference, caption, reference_rope, reference_segment):

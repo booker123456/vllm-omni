@@ -318,8 +318,8 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             keeps experts packed. This flag does not control the separate
             INT8 expansion of the video projections x_qkv and x_proj.
         avatar_npu_graph (str):
-            For resident realtime Avatar Pro on Ascend with MXFP8 and static
-            EP, use "multi_window" to capture one denoising graph per history
+            For resident realtime Avatar Mini and Pro on Ascend, use
+            "multi_window" to capture one denoising graph per history
             length or "full_window" for the sliding window only. Default "off".
         avatar_caption_capacity (int):
             Pad cached caption K/V to this many tokens for NPU graph reuse
@@ -458,16 +458,20 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             raise ValueError(f"avatar_caption_capacity must be an integer between 1 and {MAX_TEXT_TOKENS}")
         if self.avatar_npu_graph != "off" and (
             not od_config.step_execution
-            or variant_str != "avatar-pro"
+            or self.task != "avatar"
             or self.device.type != "npu"
-            or self.backbone_quant_config is None
-            or self.moe_parallel_mode != "ep"
             or self.stage_residency == "cpu_offload"
         ):
-            raise ValueError("avatar_npu_graph requires resident realtime Avatar Pro on NPU with MXFP8 and EP")
+            raise ValueError("avatar_npu_graph requires resident realtime Avatar on NPU")
+        if self.avatar_npu_graph != "off" and self.checkpoint.backbone_precision == "w4a8":
+            # Native W4A8 schedules experts using routing.row_offsets.cpu().tolist().
+            logger.warning("Vidu S3 Pro W4A8 uses host-side routing. Falling back to eager Avatar inference.")
+            self.avatar_npu_graph = "off"
         self.avatar_cuda_graph = cfg.get("avatar_cuda_graph", False)
         if type(self.avatar_cuda_graph) is not bool:
             raise ValueError("model_config.avatar_cuda_graph must be a boolean")
+        if self.avatar_cuda_graph and self.avatar_npu_graph != "off":
+            raise ValueError("Enable only one of avatar_cuda_graph and avatar_npu_graph")
         if self.avatar_cuda_graph and (self.variant != "mini" or self.task != "avatar"):
             raise ValueError("model_config.avatar_cuda_graph is only supported for avatar-mini")
         self.expert_int8_weights = cfg.get("expert_int8_weights", True)
@@ -762,18 +766,7 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             ):
                 backbone.use_int8_expert_weights()
                 current_omni_platform.empty_cache()
-            mode = getattr(self, "avatar_npu_graph", "off")
-            if mode != "off":
-                from vllm_omni.platforms.npu.models.vidu_s3_bucket import AvatarWindowBuckets
-
-                full = mode == "full_window"
-                backbone.window_buckets = AvatarWindowBuckets(
-                    backbone.forward_step,
-                    backbone.timesteps,
-                    minimum_chunks=7 if full else 2,
-                    max_graphs=1 if full else 6,
-                    caption_capacity=self.avatar_caption_capacity,
-                )
+            self._configure_avatar_npu_graph(backbone)
             return backbone
         from .dense_backbone import ViduS3DenseBackbone
 
@@ -795,7 +788,23 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             enable_sm90_int8(backbone, self.device)
         if self.avatar_cuda_graph:
             backbone.enable_avatar_graph()
+        self._configure_avatar_npu_graph(backbone)
         return backbone
+
+    def _configure_avatar_npu_graph(self, backbone: nn.Module) -> None:
+        mode = getattr(self, "avatar_npu_graph", "off")
+        if mode == "off":
+            return
+        from vllm_omni.platforms.npu.models.vidu_s3_bucket import AvatarMiniWindowBuckets, AvatarWindowBuckets
+
+        full = mode == "full_window"
+        options = dict(
+            minimum_chunks=7 if full else 2, max_graphs=1 if full else 6, caption_capacity=self.avatar_caption_capacity
+        )
+        if self.variant == "mini":
+            backbone.window_buckets = AvatarMiniWindowBuckets(backbone, backbone.timesteps, **options)
+        else:
+            backbone.window_buckets = AvatarWindowBuckets(backbone.forward_step, backbone.timesteps, **options)
 
     def load_refiner(self) -> nn.Module:
         from .dense_refiner import ViduS3DenseRefiner
@@ -890,6 +899,9 @@ class ViduS3Pipeline(nn.Module, InteractionMixin, SupportImageInput, SupportAudi
             graph_kv_bytes = (
                 4 * layers * heads * head_size * (static_kv_tokens + cond_kv_tokens) + AVATAR_GRAPH_POOL_BYTES
             )
+        elif self.variant == "mini" and getattr(self, "avatar_npu_graph", "off") != "off":
+            static_kv_tokens = frames * self.ar_grid_tokens + 6 * (BODY_AUDIO + self.avatar_caption_capacity)
+            graph_kv_bytes = 4 * layers * heads * head_size * static_kv_tokens + AVATAR_GRAPH_POOL_BYTES
         elif avatar and self.variant == "mini" and self.device.type == "musa":
             static_kv_tokens = (limit + frames) * self.ar_grid_tokens + BODY_AUDIO + MAX_TEXT_TOKENS
             graph_kv_bytes = 4 * layers * heads * head_size * static_kv_tokens

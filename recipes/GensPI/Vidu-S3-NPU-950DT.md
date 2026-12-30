@@ -146,22 +146,23 @@ projections and routed experts. Use the prefix overrides above or
 `transformer.ignored_layers` to exclude projections. Keep both expert
 projections at the same precision. Both layouts use exact non-gated GELU.
 
-### Optional Avatar Pro denoising graphs
+### Optional Avatar denoising graphs
 
-For the realtime Avatar Pro stage with four devices, online MXFP8 on the
-backbone and MindIE-SD EP, merge these keys into the existing stage config.
-Use one active sequence per worker.
+For realtime Avatar Mini or Pro, merge these keys into the existing
+stage's `model_config`. Use one active sequence per worker.
 
 ```yaml
 model_config:
-  model_variant: avatar-pro
-  backbone_precision: bf16
-  moe_parallel_mode: ep
-  moe_backend: fused
   stage_residency: resident
   avatar_npu_graph: multi_window
   avatar_caption_capacity: 128
 ```
+
+Mini can use its default INT8 backbone on a single device. For Pro on four
+devices, set `backbone_precision: bf16` to use native TP. Online MXFP8 and
+MindIE-SD EP are optional. Native W4A8 schedules experts on the host, so
+the pipeline logs a warning and uses eager execution for that checkpoint.
+Editing and the refiner are outside the scope of this option.
 
 The default is `"off"`. With `multi_window`, each graph covers all three
 Euler steps for one history length (2 through 7 retained chunks). The
@@ -171,9 +172,14 @@ first-request latency and device memory use. Changing the spatial grid or
 reference length can consume another slot. Unseen shapes run eagerly
 once all slots are in use.
 
-Only cached caption keys and values are padded. Both audio and video
-attention mask the padded suffix. Longer captions run eagerly without
-truncation. Initial conditioning and KV cache updates stay outside the graph.
+Both models read the framework's staged history directly and share one
+pending KV buffer across buckets. Replacing the staging allocation invalidates
+the captured graphs. The worker commits KV once per window outside the graph.
+
+Only cached caption keys and values are padded. Pro masks the padded suffix
+in both video and audio attention. Mini computes audio and reference
+conditions eagerly at their original lengths and masks the caption in video
+attention. Longer captions run eagerly without truncation.
 
 ## Start the server
 

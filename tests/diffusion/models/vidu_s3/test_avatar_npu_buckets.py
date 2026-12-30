@@ -1,15 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Shape, fallback and attention contracts for the Avatar Pro NPU graph."""
+"""Shape, fallback and attention contracts for the Avatar Mini and Pro NPU graphs."""
 
+from collections import namedtuple
 from collections.abc import Callable
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-from vllm_omni.platforms.npu.models.vidu_s3_bucket import AvatarWindowBuckets, _caption_masks, _pack_caption
+from vllm_omni.platforms.npu.models.vidu_s3_bucket import (
+    AvatarMiniWindowBuckets,
+    AvatarWindowBuckets,
+    _caption_masks,
+    _pack_caption,
+)
 
 pytestmark = [pytest.mark.core_model, pytest.mark.diffusion, pytest.mark.cpu]
 
@@ -83,8 +90,7 @@ def test_reuse_window_with_new_caption(monkeypatch):
     video = SimpleNamespace(device=SimpleNamespace(type="npu"), size=x.size, value=x)
     audio = SimpleNamespace(to=lambda _: torch.zeros(1, 5, 3))
     history = [tuple(torch.zeros(r, 1, 8) for r in rows) for rows in ((2, 2, 1, 1), (6, 6, 3, 3))]
-    slab = (torch.zeros(12, 1, 8), torch.zeros(12, 1, 8))
-    paged = SimpleNamespace(layers=[history], cache=SimpleNamespace(retained_layer_views=lambda: [slab]))
+    paged = SimpleNamespace(layers=[history])
     for length in (14, 128, 1):
         caption = [(torch.zeros(length, 1, 8), torch.ones(length, 1, 8))]
         out, pending = buckets(
@@ -101,3 +107,66 @@ def test_reuse_window_with_new_caption(monkeypatch):
         assert calls == [(3, False), (2, False), (1, True)]
         calls.clear()
     assert len(signatures) == 1
+
+
+@pytest.mark.parametrize("history", range(2, 8))
+@pytest.mark.parametrize("reference_tokens", [0, 5])
+def test_mini_reuses_kv_and_refreshes_mask(history, reference_tokens, monkeypatch):
+    KV = namedtuple("KV", "key value")
+    Condition = namedtuple("Condition", "caption audio reference caption_mask")
+    Rope = namedtuple("Rope", "cos sin widths")
+    rope = Rope(torch.ones(6), torch.zeros(6), (2,))
+    cache = [
+        SimpleNamespace(video=[KV(torch.zeros(n), torch.zeros(n))], audio=[KV(torch.zeros(1), torch.zeros(1))])
+        for n in [2] + [6] * (history - 1)
+    ]
+    calls = []
+    signatures: dict[tuple, Callable] = {}
+
+    def step(x, index, layers, parts, positions, past, *, write):
+        calls.append((index, write))
+        cond = layers[0]
+        mask = cond.caption_mask
+        prefix = sum(len(part.video[0].key) for part in parts) + 6 + 3 + reference_tokens
+        assert mask.shape == (1, 1, 6, prefix + 8)
+        valid = ~mask[0, 0, 0]
+        assert valid[:prefix].all()
+        assert not cond.caption.value[~valid[-8:]].count_nonzero()
+        offset = cond.audio.key[0] + parts[0].video[0].key[0]
+        if reference_tokens:
+            offset += cond.reference.value[0]
+        velocity = (cond.caption.value.sum() + valid[-8:].sum() + offset) * positions.cos
+        return velocity, [KV(x, x)] if write else []
+
+    def run(name, inputs, constants, compute):
+        return signatures.setdefault((name, constants), compute)(*inputs)
+
+    model = Mock(side_effect=step, dtype=torch.float32)
+    buckets = AvatarMiniWindowBuckets(model, (0, 0.75, 0.953125, 1), minimum_chunks=2, max_graphs=6, caption_capacity=8)
+    monkeypatch.setattr(buckets.runner, "run", run)
+    x = torch.zeros(6)
+
+    def evaluate(length, value):
+        caption = torch.full((length, 1, 1), float(value))
+        refs = torch.full((reference_tokens,), float(value))
+        ref = KV(refs, refs) if reference_tokens else None
+        audio = torch.full((3,), float(value))
+        cache[0].video[0].key.fill_(value)
+        conditions = [Condition(KV(caption, caption), KV(audio, audio), ref, None)]
+        return buckets(x, conditions=conditions, cache=cache, video_rope=rope, history_rope=rope)
+
+    streams = 3 if reference_tokens else 2
+    for length, value in ((8, 1), (1, 3), (5, 2)):
+        out, pending = evaluate(length, value)
+        torch.testing.assert_close(out, x - length * (value + 1) - streams * value)
+        assert len(pending) == 1
+        torch.testing.assert_close(pending[0].key, out * 0.25)
+        assert calls == [(3, False), (2, False), (1, True)]
+        calls.clear()
+    assert evaluate(9, 1) is None
+    assert len(signatures) == 1
+    previous = buckets.runner
+    cache[0].video = [KV(torch.zeros(2), torch.zeros(2))]
+    out, _ = evaluate(2, 4)
+    torch.testing.assert_close(out, x - 10 - streams * 4)
+    assert buckets.runner is not previous
